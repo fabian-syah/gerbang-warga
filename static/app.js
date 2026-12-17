@@ -158,23 +158,23 @@ function renderResult(r) {
   if (r.status === 'unknown') {
     ban.className = 'banner unk'; ban.textContent = 'Belum terdaftar';
     $('#resPhoto').src = S.scanImg; $('#resName').textContent = 'Wajah tidak ada di database';
-    $('#resDetail').textContent = 'Daftarkan dulu sebelum boleh main.';
+    $('#resDetail').textContent = 'Daftarkan dulu sebelum dicatat.';
     act.innerHTML = '<button class="btn primary" id="goReg" type="button">Daftarkan sekarang</button>';
     $('#goReg').onclick = () => show('daftar');
     return;
   }
   const w = r.warga; $('#resName').textContent = w.nama;
   if (r.status === 'new') {
-    ban.className = 'banner ok'; ban.textContent = 'Belum pernah main';
+    ban.className = 'banner ok'; ban.textContent = 'Belum pernah';
     $('#resPhoto').src = w.foto;
     $('#resDetail').textContent = `Kemiripan ${Math.round(r.similarity * 100)}%`;
-    act.innerHTML = '<button class="btn go" id="okPlay" type="button">Boleh main</button><button class="btn" id="cancel" type="button">Batal</button>';
+    act.innerHTML = '<button class="btn go" id="okPlay" type="button">Catat sekarang</button><button class="btn" id="cancel" type="button">Batal</button>';
     $('#okPlay').onclick = () => submitPlay(w.id);
     $('#cancel').onclick = () => $('#result').hidden = true;
   } else {
-    ban.className = 'banner dup'; ban.textContent = 'Sudah pernah main';
+    ban.className = 'banner dup'; ban.textContent = 'Sudah pernah';
     badge.hidden = false;
-    badge.textContent = `Sudah main ${r.main_hari_ini ?? 1}x hari ini · Total ${r.total_main ?? 1}x`;
+    badge.textContent = `Sudah ${r.main_hari_ini ?? 1}x hari ini · Total ${r.total_main ?? 1}x`;
     $('#resPhoto').src = r.last.foto;
     const prevPetugas = r.riwayat_terakhir?.[0]?.petugas_nama || '-';
     $('#resDetail').innerHTML = `Terakhir: ${esc(fmtTgl(r.last.waktu))}, ${esc(fmtJam(r.last.waktu))}<br>Petugas: <b>${esc(prevPetugas)}</b>`;
@@ -182,7 +182,7 @@ function renderResult(r) {
       hist.hidden = false;
       hist.innerHTML = r.riwayat_terakhir.map(h => `<li><img alt="" src="${esc(h.foto)}"><span>${esc(fmtTgl(h.waktu))} ${esc(fmtJam(h.waktu))} · <b>${esc(h.petugas_nama)}</b></span></li>`).join('');
     }
-    act.innerHTML = '<button class="btn go" id="okPlayAgain" type="button">Izinkan main lagi (Foto baru)</button><button class="btn" id="cancel" type="button">Tutup</button>';
+    act.innerHTML = '<button class="btn go" id="okPlayAgain" type="button">Catat lagi (Foto baru)</button><button class="btn" id="cancel" type="button">Tutup</button>';
     $('#okPlayAgain').onclick = () => submitPlay(w.id);
     $('#cancel').onclick = () => $('#result').hidden = true;
   }
@@ -247,7 +247,7 @@ async function loadWarga() {
     const rows = await api('/warga');
     $('#wargaCount').textContent = `${rows.length} warga terdaftar`;
     $('#wargaBody').innerHTML = rows.length ? rows.map(w =>
-      `<tr><td data-label="Foto"><img class="thumb" alt="" src="${esc(w.foto)}"></td><td data-label="Nama">${esc(w.nama)}</td><td data-label="NIK">${esc(w.nik || '-')}</td><td data-label="Didaftarkan oleh">${esc(w.didaftarkan_oleh_nama || '-')}</td><td data-label="Total main">${esc(w.total_main ?? 0)}x</td>
+      `<tr><td data-label="Foto"><img class="thumb" alt="" src="${esc(w.foto)}"></td><td data-label="Nama">${esc(w.nama)}</td><td data-label="NIK">${esc(w.nik || '-')}</td><td data-label="Didaftarkan oleh">${esc(w.didaftarkan_oleh_nama || '-')}</td><td data-label="Total kunjungan">${esc(w.total_main ?? 0)}x</td>
        <td data-label="Aksi">${S.user.role === 'admin' ? `<button class="btn sm stop" type="button" data-del="${esc(w.id)}">Hapus</button>` : ''}</td></tr>`).join('')
       : '<tr><td colspan="6" class="empty">Belum ada warga terdaftar.</td></tr>';
     document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {

@@ -23,7 +23,7 @@
     <div class="brand">Gerbang<br>Warga</div>
     <button data-view="scan">Scan wajah</button>
     <button data-view="daftar">Daftarkan warga</button>
-    <button data-view="log">Riwayat main</button>
+    <button data-view="log">Riwayat</button>
     <button data-view="warga">Data warga</button>
     <button data-view="users">Kelola karyawan</button>
     <div class="who">
@@ -75,7 +75,7 @@
     </section>
 
     <section id="v-log" class="view" hidden>
-      <header><h2>Riwayat main</h2><p>Catatan setiap warga yang diizinkan main.</p></header>
+      <header><h2>Riwayat</h2><p>Catatan setiap warga yang sudah tercatat.</p></header>
       <div class="toolbar">
         <input id="logQ" class="search" placeholder="Cari nama warga atau petugas">
         <div class="seg" role="group" aria-label="Filter tanggal">
@@ -96,7 +96,7 @@
       <header><h2>Data warga</h2><p id="wargaCount"></p></header>
       <div class="tablewrap">
         <table class="cards">
-          <thead><tr><th>Foto</th><th>Nama</th><th>NIK</th><th>Didaftarkan oleh</th><th>Total main</th><th></th></tr></thead>
+          <thead><tr><th>Foto</th><th>Nama</th><th>NIK</th><th>Didaftarkan oleh</th><th>Total kunjungan</th><th></th></tr></thead>
           <tbody id="wargaBody"></tbody>
         </table>
       </div>
@@ -130,7 +130,7 @@
 
 <div id="photoModal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Perbesar foto">
   <div class="modal-box">
-    <img id="modalImg" alt="Foto saat main">
+    <img id="modalImg" alt="Foto saat tercatat">
     <p id="modalCap" class="muted"></p>
     <button id="modalClose" class="btn primary" type="button">Tutup</button>
   </div>
