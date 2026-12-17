@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gerbang Warga</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section id="login" class="login">
+  <form id="loginForm" class="login-box">
+    <h1>Gerbang Warga</h1>
+    <p>Masuk dengan akun karyawan.</p>
+    <label class="field">Username<input id="uName" autocomplete="username" required></label>
+    <label class="field">Password<input id="uPass" type="password" autocomplete="current-password" required></label>
+    <p id="loginErr" class="err" hidden></p>
+    <button class="btn primary" type="submit" id="btnLogin">Masuk</button>
+  </form>
+</section>
+
+<div id="app" class="app" hidden>
+  <nav class="rail" aria-label="Navigasi utama">
+    <div class="brand">Gerbang<br>Warga</div>
+    <button data-view="scan">Scan wajah</button>
+    <button data-view="daftar">Daftarkan warga</button>
+    <button data-view="log">Riwayat main</button>
+    <button data-view="warga">Data warga</button>
+    <button data-view="users">Kelola karyawan</button>
+    <div class="who">
+      <span id="whoUser"></span>
+      <button id="logout" class="link" type="button">Keluar</button>
+    </div>
+  </nav>
+
+  <main>
+    <section id="v-scan" class="view">
+      <header><h2>Scan wajah</h2><p>Minta warga menghadap kamera, lalu tekan Scan.</p></header>
+      <div class="split">
+        <div class="stage"><video id="camScan" autoplay playsinline muted></video><div class="frame"></div></div>
+        <div class="side">
+          <button id="btnScan" class="btn primary big" type="button">Scan sekarang</button>
+          <div id="result" class="result" hidden>
+            <div id="resBanner" class="banner"></div>
+            <div class="res-body">
+              <img id="resPhoto" alt="Foto warga">
+              <div>
+                <div id="resBadge" class="badge" hidden></div>
+                <h3 id="resName"></h3>
+                <p id="resDetail"></p>
+              </div>
+            </div>
+            <ul id="resHistory" class="mini-hist" hidden></ul>
+            <div id="resActions" class="actions"></div>
+          </div>
+          <p id="scanMs" class="muted"></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="v-daftar" class="view" hidden>
+      <header><h2>Daftarkan warga</h2><p id="regByInfo">Ambil 3 foto dengan sedikit variasi sudut.</p></header>
+      <div class="split">
+        <div>
+          <div class="stage"><video id="camReg" autoplay playsinline muted></video><div class="frame"></div></div>
+          <button id="btnShot" class="btn big" type="button">Ambil foto</button>
+        </div>
+        <form id="regForm" class="side">
+          <label class="field">Nama lengkap<input id="rName" required></label>
+          <label class="field">NIK atau nomor identitas<input id="rNik" inputmode="numeric"></label>
+          <div id="shots" class="shots"></div>
+          <p id="regErr" class="err" hidden></p>
+          <button class="btn primary" type="submit" id="btnSave" disabled>Simpan warga</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="v-log" class="view" hidden>
+      <header><h2>Riwayat main</h2><p>Catatan setiap warga yang diizinkan main.</p></header>
+      <div class="toolbar">
+        <input id="logQ" class="search" placeholder="Cari nama warga atau petugas">
+        <div class="seg" role="group" aria-label="Filter tanggal">
+          <button type="button" class="btn on" data-df="today">Hari ini</button>
+          <button type="button" class="btn" data-df="all">Semua</button>
+          <input id="logDate" type="date" class="search date-pick" aria-label="Pilih tanggal">
+        </div>
+      </div>
+      <div class="tablewrap">
+        <table class="cards">
+          <thead><tr><th>Foto</th><th>Nama warga</th><th>Jam WIB</th><th>Petugas</th></tr></thead>
+          <tbody id="logBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="v-warga" class="view" hidden>
+      <header><h2>Data warga</h2><p id="wargaCount"></p></header>
+      <div class="tablewrap">
+        <table class="cards">
+          <thead><tr><th>Foto</th><th>Nama</th><th>NIK</th><th>Didaftarkan oleh</th><th>Total main</th><th></th></tr></thead>
+          <tbody id="wargaBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="v-users" class="view" hidden>
+      <header><h2>Kelola karyawan</h2><p>Tambah, nonaktifkan, atau reset password akun petugas dan kantor.</p></header>
+      <form id="userForm" class="card-form">
+        <label class="field">Nama lengkap<input id="fNama" required></label>
+        <label class="field">Username<input id="fUser" required></label>
+        <label class="field">Password<input id="fPass" type="password" required></label>
+        <label class="field">Role
+          <select id="fRole">
+            <option value="petugas">Petugas</option>
+            <option value="kantor">Kantor</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <button class="btn primary" type="submit" id="btnAddUser">Tambah karyawan</button>
+        <p id="userErr" class="err" hidden></p>
+      </form>
+      <div class="tablewrap">
+        <table class="cards">
+          <thead><tr><th>Nama</th><th>Username</th><th>Role</th><th>Status</th><th>Aksi</th></tr></thead>
+          <tbody id="usersBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="photoModal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Perbesar foto">
+  <div class="modal-box">
+    <img id="modalImg" alt="Foto saat main">
+    <p id="modalCap" class="muted"></p>
+    <button id="modalClose" class="btn primary" type="button">Tutup</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
