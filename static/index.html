@@ -36,7 +36,7 @@
     <section id="v-scan" class="view">
       <header><h2>Scan wajah</h2><p>Minta warga menghadap kamera, lalu tekan Scan.</p></header>
       <div class="split">
-        <div class="stage"><video id="camScan" autoplay playsinline muted></video><div class="frame"></div></div>
+        <div class="stage"><video id="camScan" autoplay playsinline muted></video><div class="frame"></div><button class="btn sm cam-flip" type="button" data-flip>Ganti kamera</button></div>
         <div class="side">
           <button id="btnScan" class="btn primary big" type="button">Scan sekarang</button>
           <div id="result" class="result" hidden>
@@ -61,7 +61,7 @@
       <header><h2>Daftarkan warga</h2><p id="regByInfo">Ambil 3 foto dengan sedikit variasi sudut.</p></header>
       <div class="split">
         <div>
-          <div class="stage"><video id="camReg" autoplay playsinline muted></video><div class="frame"></div></div>
+          <div class="stage"><video id="camReg" autoplay playsinline muted></video><div class="frame"></div><button class="btn sm cam-flip" type="button" data-flip>Ganti kamera</button></div>
           <button id="btnShot" class="btn big" type="button">Ambil foto</button>
         </div>
         <form id="regForm" class="side">

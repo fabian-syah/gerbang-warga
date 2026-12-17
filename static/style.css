@@ -48,7 +48,9 @@ main{padding:26px clamp(16px,3vw,40px);max-width:1200px;width:100%;min-width:0}
 .side{display:grid;gap:14px}
 
 .stage{position:relative;background:#000;border:2px solid var(--line);aspect-ratio:4/3;margin-bottom:12px;overflow:hidden}
-.stage video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.stage video{width:100%;height:100%;object-fit:cover}
+.stage video.mirror{transform:scaleX(-1)}
+.cam-flip{position:absolute;top:10px;right:10px;z-index:2;opacity:.92}
 .frame{position:absolute;inset:14% 28%;pointer-events:none;
   --c:linear-gradient(var(--warn),var(--warn));
   background:var(--c) 0 0/34px 4px,var(--c) 0 0/4px 34px,var(--c) 100% 0/34px 4px,var(--c) 100% 0/4px 34px,

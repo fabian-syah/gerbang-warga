@@ -6,7 +6,7 @@ const ACCESS = {
   kantor:  ['log','warga'],
 };
 const ROLE_LABEL = {admin:'Admin', petugas:'Petugas', kantor:'Kantor'};
-const S = { user:null, token:null, view:null, stream:null, shots:[], scanImg:null, dateFilter:'today' };
+const S = { user:null, token:null, view:null, stream:null, facing:'environment', shots:[], scanImg:null, dateFilter:'today' };
 
 /* ---------- API (mode demo jika dibuka lewat file://) ---------- */
 const DEMO = location.protocol === 'file:';
@@ -18,6 +18,7 @@ async function api(path, opt = {}) {
     body: opt.body ? JSON.stringify(opt.body) : undefined,
   });
   if (!r.ok) {
+    if (r.status === 401 && path !== '/login') { localStorage.removeItem('gw_token'); }
     const j = await r.json().catch(() => ({}));
     const msg = Array.isArray(j.detail) ? j.detail.map(d => d.msg).join(', ') : j.detail;
     throw new Error(msg || 'Server tidak merespons');
@@ -29,6 +30,7 @@ function mock(path, opt) {
   const save = () => localStorage.setItem('demo_v2', JSON.stringify(db));
   const b = opt.body || {};
   if (path === '/login') return {token:'demo', user:{id:1, username:b.username || 'admin', nama:'Budi Petugas', role:'admin'}};
+  if (path === '/me') return {id:1, username:'admin', nama:'Budi Petugas', role:'admin'};
   if (path === '/users' && opt.method === 'POST') { const u = {id:Date.now(), username:b.username, nama:b.nama, role:b.role, aktif:1}; db.u.push(u); save(); return u; }
   if (path === '/users') return db.u;
   if (path.startsWith('/users/')) { const id = +path.split('/')[2]; if (opt.method === 'DELETE') db.u = db.u.filter(x => x.id !== id); save(); return {ok:true}; }
@@ -56,12 +58,19 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = fal
 /* ---------- Kamera ---------- */
 async function startCam() {
   if (S.stream) return;
+  const mirror = S.facing === 'user';
+  $('#camScan').classList.toggle('mirror', mirror);
+  $('#camReg').classList.toggle('mirror', mirror);
   try {
-    S.stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640}, height:{ideal:480}}});
+    S.stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:S.facing}, width:{ideal:640}, height:{ideal:480}}});
     $('#camScan').srcObject = S.stream; $('#camReg').srcObject = S.stream;
   } catch { toast('Kamera tidak bisa dibuka. Cek izin kamera di browser.'); }
 }
 function stopCam() { S.stream?.getTracks().forEach(t => t.stop()); S.stream = null; }
+document.querySelectorAll('[data-flip]').forEach(b => b.onclick = () => {
+  S.facing = S.facing === 'environment' ? 'user' : 'environment';
+  stopCam(); startCam();
+});
 function snap(video) {
   const c = document.createElement('canvas');
   c.width = 640; c.height = Math.round(640 * (video.videoHeight || 480) / (video.videoWidth || 640));
@@ -83,22 +92,37 @@ function show(view) {
 document.querySelectorAll('.rail>button[data-view]').forEach(b => b.onclick = () => show(b.dataset.view));
 
 /* ---------- Login ---------- */
+function enterApp(user, token) {
+  S.user = user; S.token = token;
+  localStorage.setItem('gw_token', token);
+  $('#login').hidden = true; $('#app').hidden = false;
+  $('#whoUser').textContent = `${user.nama} · ${ROLE_LABEL[user.role]}`;
+  $('#regByInfo').textContent = `Ambil 3 foto. Akan tercatat didaftarkan oleh: ${user.nama}.`;
+  document.querySelectorAll('.rail>button[data-view]').forEach(b => b.hidden = !ACCESS[user.role].includes(b.dataset.view));
+  show(ACCESS[user.role][0]);
+}
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
   const btn = $('#btnLogin'); btn.disabled = true; btn.textContent = 'Memeriksa…'; $('#loginErr').hidden = true;
   try {
     const r = await api('/login', {method:'POST', body:{username:$('#uName').value.trim(), password:$('#uPass').value}});
-    S.user = r.user; S.token = r.token;
-    $('#login').hidden = true; $('#app').hidden = false;
-    $('#whoUser').textContent = `${r.user.nama} · ${ROLE_LABEL[r.user.role]}`;
-    $('#regByInfo').textContent = `Ambil 3 foto. Akan tercatat didaftarkan oleh: ${r.user.nama}.`;
-    document.querySelectorAll('.rail>button[data-view]').forEach(b => b.hidden = !ACCESS[r.user.role].includes(b.dataset.view));
     $('#uPass').value = '';
-    show(ACCESS[r.user.role][0]);
+    enterApp(r.user, r.token);
   } catch (err) { $('#loginErr').textContent = err.message; $('#loginErr').hidden = false; }
   btn.disabled = false; btn.textContent = 'Masuk';
 };
-$('#logout').onclick = () => { stopCam(); S.token = S.user = null; $('#app').hidden = true; $('#login').hidden = false; };
+$('#logout').onclick = () => {
+  stopCam(); S.token = S.user = null;
+  localStorage.removeItem('gw_token');
+  $('#app').hidden = true; $('#login').hidden = false;
+};
+(async function initAuth() {
+  const saved = localStorage.getItem('gw_token');
+  if (!saved) return;
+  S.token = saved;
+  try { enterApp(await api('/me'), saved); }
+  catch { S.token = null; localStorage.removeItem('gw_token'); }
+})();
 
 /* ---------- Scan ---------- */
 $('#btnScan').onclick = async () => {
