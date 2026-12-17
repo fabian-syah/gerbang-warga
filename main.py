@@ -284,6 +284,39 @@ def list_warga(
     return [dict(r) for r in rows]
 
 
+@app.get("/api/warga/{warga_id}")
+def get_warga_detail(warga_id: int, _user: dict = Depends(require_role("kantor", "admin"))):
+    with get_conn() as conn:
+        w = conn.execute(
+            "SELECT id, nama, nik, foto, didaftarkan_oleh_nama, dibuat FROM warga WHERE id = ?",
+            (warga_id,),
+        ).fetchone()
+        if w is None:
+            raise HTTPException(status_code=404, detail="Warga tidak ditemukan")
+        logs = conn.execute(
+            "SELECT waktu, petugas_nama, foto FROM log_main WHERE warga_id = ? ORDER BY id DESC",
+            (warga_id,),
+        ).fetchall()
+    return {
+        "id": w["id"],
+        "nama": w["nama"],
+        "nik": w["nik"],
+        "foto": w["foto"],
+        "didaftarkan_oleh": w["didaftarkan_oleh_nama"],
+        "created_at": w["dibuat"],
+        "total_kunjungan": len(logs),
+        "riwayat": [
+            {
+                "waktu": r["waktu"],
+                "petugas": r["petugas_nama"],
+                "status": "Tercatat",
+                "foto": r["foto"],
+            }
+            for r in logs
+        ],
+    }
+
+
 @app.delete("/api/warga/{warga_id}")
 def delete_warga(warga_id: int, _user: dict = Depends(require_role("admin"))):
     with _warga_lock:

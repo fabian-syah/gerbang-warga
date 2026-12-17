@@ -128,7 +128,24 @@
   </main>
 </div>
 
-<div id="photoModal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Perbesar foto">
+<div id="wargaModal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Detail warga">
+  <div class="modal-box detail-box">
+    <div class="modal-head">
+      <h3 id="wmName">Detail warga</h3>
+      <button id="wargaModalClose" class="btn sm" type="button" aria-label="Tutup">×</button>
+    </div>
+    <div class="detail-top">
+      <img id="wmPhoto" class="zoomable" alt="Foto utama warga">
+      <div id="wmMeta" class="detail-meta"></div>
+    </div>
+    <div class="detail-hist-wrap">
+      <h4>Riwayat kunjungan</h4>
+      <ul id="wmHist" class="mini-hist"></ul>
+    </div>
+  </div>
+</div>
+
+<div id="photoModal" class="modal modal-top" hidden role="dialog" aria-modal="true" aria-label="Perbesar foto">
   <div class="modal-box">
     <img id="modalImg" alt="Foto saat tercatat">
     <p id="modalCap" class="muted"></p>

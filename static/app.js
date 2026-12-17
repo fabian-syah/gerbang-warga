@@ -36,6 +36,12 @@ function mock(path, opt) {
   if (path.startsWith('/users/')) { const id = +path.split('/')[2]; if (opt.method === 'DELETE') db.u = db.u.filter(x => x.id !== id); save(); return {ok:true}; }
   if (path === '/warga' && opt.method === 'POST') { db.w.push({id:Date.now(), nama:b.nama, nik:b.nik, foto:b.images[0], didaftarkan_oleh_nama:S.user?.nama || 'Admin', total_main:0, dibuat:new Date().toISOString()}); save(); return {id:1}; }
   if (path === '/warga') return db.w;
+  if (path.startsWith('/warga/') && (!opt.method || opt.method === 'GET')) {
+    const id = +path.split('/')[2];
+    const w = db.w.find(x => x.id === id) || db.w[0];
+    const logs = db.l.filter(x => x.warga_id === w?.id).reverse();
+    return {id:w?.id || id, nama:w?.nama || 'Warga', nik:w?.nik || '-', foto:w?.foto || '', didaftarkan_oleh:w?.didaftarkan_oleh_nama || 'Admin', created_at:w?.dibuat || new Date().toISOString(), total_kunjungan:logs.length, riwayat:logs.map(l => ({waktu:l.waktu, petugas:l.petugas_nama, status:'Tercatat', foto:l.foto}))};
+  }
   if (path.startsWith('/warga/')) { const id = +path.split('/')[2]; db.w = db.w.filter(x => x.id !== id); save(); return {ok:true}; }
   if (path === '/scan') {
     const w = db.w[db.w.length - 1];
@@ -236,20 +242,45 @@ async function loadLog() {
     });
   } catch { $('#logBody').innerHTML = '<tr><td colspan="4" class="empty err">Gagal memuat riwayat.</td></tr>'; }
 }
+function openLightbox(src, cap = '') {
+  if (!src) return;
+  $('#modalImg').src = src; $('#modalCap').textContent = cap; $('#photoModal').hidden = false;
+}
 $('#modalClose').onclick = () => $('#photoModal').hidden = true;
 $('#photoModal').onclick = e => { if (e.target.id === 'photoModal') $('#photoModal').hidden = true; };
+$('#wargaModalClose').onclick = () => $('#wargaModal').hidden = true;
+$('#wargaModal').onclick = e => { if (e.target.id === 'wargaModal') $('#wargaModal').hidden = true; };
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('#photoModal').hidden) $('#photoModal').hidden = true;
+  else if (!$('#wargaModal').hidden) $('#wargaModal').hidden = true;
+});
 let qT; $('#logQ').oninput = () => { clearTimeout(qT); qT = setTimeout(loadLog, 250); };
 
 /* ---------- Data Warga ---------- */
+async function openWargaDetail(id) {
+  try {
+    const d = await api('/warga/' + id);
+    $('#wmName').textContent = d.nama;
+    $('#wmPhoto').src = d.foto;
+    $('#wmPhoto').onclick = () => openLightbox(d.foto, d.nama);
+    $('#wmMeta').innerHTML = `<div>NIK: <b>${esc(d.nik || '-')}</b></div><div>Didaftarkan oleh: <b>${esc(d.didaftarkan_oleh || '-')}</b></div><div>Tanggal daftar: <b>${esc(fmtTgl(d.created_at))}</b></div><div>Total kunjungan: <b>${esc(d.total_kunjungan)}x</b></div>`;
+    $('#wmHist').innerHTML = d.riwayat.length ? d.riwayat.map(h => `<li><img alt="Foto kunjungan" src="${esc(h.foto)}" data-cap="${esc(d.nama)} · ${esc(fmtTgl(h.waktu))} ${esc(fmtJam(h.waktu))}"><span>${esc(fmtTgl(h.waktu))} ${esc(fmtJam(h.waktu))} · <b>${esc(h.petugas)}</b></span></li>`).join('') : '<li class="muted">Belum ada riwayat kunjungan.</li>';
+    document.querySelectorAll('#wmHist img').forEach(img => img.onclick = () => openLightbox(img.src, img.dataset.cap));
+    $('#wargaModal').hidden = false;
+  } catch (err) { toast(err.message); }
+}
 async function loadWarga() {
   $('#wargaBody').innerHTML = '<tr><td colspan="6" class="empty">Memuat data warga…</td></tr>';
   try {
     const rows = await api('/warga');
     $('#wargaCount').textContent = `${rows.length} warga terdaftar`;
     $('#wargaBody').innerHTML = rows.length ? rows.map(w =>
-      `<tr><td data-label="Foto"><img class="thumb" alt="" src="${esc(w.foto)}"></td><td data-label="Nama">${esc(w.nama)}</td><td data-label="NIK">${esc(w.nik || '-')}</td><td data-label="Didaftarkan oleh">${esc(w.didaftarkan_oleh_nama || '-')}</td><td data-label="Total kunjungan">${esc(w.total_main ?? 0)}x</td>
-       <td data-label="Aksi">${S.user.role === 'admin' ? `<button class="btn sm stop" type="button" data-del="${esc(w.id)}">Hapus</button>` : ''}</td></tr>`).join('')
+      `<tr><td data-label="Foto"><img class="thumb" alt="Foto ${esc(w.nama)}" src="${esc(w.foto)}" data-cap="${esc(w.nama)}"></td><td data-label="Nama">${esc(w.nama)}</td><td data-label="NIK">${esc(w.nik || '-')}</td><td data-label="Didaftarkan oleh">${esc(w.didaftarkan_oleh_nama || '-')}</td><td data-label="Total kunjungan">${esc(w.total_main ?? 0)}x</td>
+       <td data-label="Aksi"><div class="row-actions"><button class="btn sm" type="button" data-detail="${esc(w.id)}">Detail</button>${S.user.role === 'admin' ? `<button class="btn sm stop" type="button" data-del="${esc(w.id)}">Hapus</button>` : ''}</div></td></tr>`).join('')
       : '<tr><td colspan="6" class="empty">Belum ada warga terdaftar.</td></tr>';
+    document.querySelectorAll('#wargaBody img.thumb').forEach(img => img.onclick = () => openLightbox(img.src, img.dataset.cap));
+    document.querySelectorAll('[data-detail]').forEach(b => b.onclick = () => openWargaDetail(b.dataset.detail));
     document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
       if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Yakin hapus?'; return; }
       await api('/warga/' + b.dataset.del, {method:'DELETE'}); loadWarga();
