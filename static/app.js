@@ -138,6 +138,7 @@ $('#btnScan').onclick = async () => {
     S.scanImg = snap($('#camScan'));
     const r = await api('/scan', {method:'POST', body:{image:S.scanImg}});
     renderResult(r);
+    $('#result').scrollIntoView({behavior:'smooth', block:'nearest'});
     $('#scanMs').textContent = `Selesai dalam ${Math.round(performance.now() - t0)} ms (server ${r.ms ?? 0} ms).`;
   } catch (err) { toast(err.message); }
   btn.disabled = false; btn.textContent = 'Scan sekarang';
@@ -211,7 +212,7 @@ $('#regForm').onsubmit = async e => {
   e.preventDefault(); $('#regErr').hidden = true;
   const btn = $('#btnSave'); btn.disabled = true; btn.textContent = 'Menyimpan…';
   try {
-    await api('/warga', {method:'POST', body:{nama:$('#rName').value.trim(), nik:$('#rNik').value.trim(), images:S.shots}});
+    await api('/warga', {method:'POST', body:{nama:$('#rName').value.trim(), nik:'', images:S.shots}});
     toast(`${$('#rName').value.trim()} sudah terdaftar`);
     S.shots = []; $('#regForm').reset(); renderShots();
   } catch (err) { $('#regErr').textContent = err.message; $('#regErr').hidden = false; }
