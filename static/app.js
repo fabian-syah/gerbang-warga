@@ -265,28 +265,28 @@ async function openWargaDetail(id) {
     $('#wmName').textContent = d.nama;
     $('#wmPhoto').src = d.foto;
     $('#wmPhoto').onclick = () => openLightbox(d.foto, d.nama);
-    $('#wmMeta').innerHTML = `<div>NIK: <b>${esc(d.nik || '-')}</b></div><div>Didaftarkan oleh: <b>${esc(d.didaftarkan_oleh || '-')}</b></div><div>Tanggal daftar: <b>${esc(fmtTgl(d.created_at))}</b></div><div>Total kunjungan: <b>${esc(d.total_kunjungan)}x</b></div>`;
+    $('#wmMeta').innerHTML = `<div>Didaftarkan oleh: <b>${esc(d.didaftarkan_oleh || '-')}</b></div><div>Tanggal daftar: <b>${esc(fmtTgl(d.created_at))}</b></div><div>Total kunjungan: <b>${esc(d.total_kunjungan)}x</b></div>`;
     $('#wmHist').innerHTML = d.riwayat.length ? d.riwayat.map(h => `<li><img alt="Foto kunjungan" src="${esc(h.foto)}" data-cap="${esc(d.nama)} · ${esc(fmtTgl(h.waktu))} ${esc(fmtJam(h.waktu))}"><span>${esc(fmtTgl(h.waktu))} ${esc(fmtJam(h.waktu))} · <b>${esc(h.petugas)}</b></span></li>`).join('') : '<li class="muted">Belum ada riwayat kunjungan.</li>';
     document.querySelectorAll('#wmHist img').forEach(img => img.onclick = () => openLightbox(img.src, img.dataset.cap));
     $('#wargaModal').hidden = false;
   } catch (err) { toast(err.message); }
 }
 async function loadWarga() {
-  $('#wargaBody').innerHTML = '<tr><td colspan="6" class="empty">Memuat data warga…</td></tr>';
+  $('#wargaBody').innerHTML = '<tr><td colspan="5" class="empty">Memuat data warga…</td></tr>';
   try {
     const rows = await api('/warga');
     $('#wargaCount').textContent = `${rows.length} warga terdaftar`;
     $('#wargaBody').innerHTML = rows.length ? rows.map(w =>
-      `<tr><td data-label="Foto"><img class="thumb" alt="Foto ${esc(w.nama)}" src="${esc(w.foto)}" data-cap="${esc(w.nama)}"></td><td data-label="Nama">${esc(w.nama)}</td><td data-label="NIK">${esc(w.nik || '-')}</td><td data-label="Didaftarkan oleh">${esc(w.didaftarkan_oleh_nama || '-')}</td><td data-label="Total kunjungan">${esc(w.total_main ?? 0)}x</td>
+      `<tr><td data-label="Foto"><img class="thumb" alt="Foto ${esc(w.nama)}" src="${esc(w.foto)}" data-cap="${esc(w.nama)}"></td><td data-label="Nama">${esc(w.nama)}</td><td data-label="Didaftarkan oleh">${esc(w.didaftarkan_oleh_nama || '-')}</td><td data-label="Total kunjungan">${esc(w.total_main ?? 0)}x</td>
        <td data-label="Aksi"><div class="row-actions"><button class="btn sm" type="button" data-detail="${esc(w.id)}">Detail</button>${S.user.role === 'admin' ? `<button class="btn sm stop" type="button" data-del="${esc(w.id)}">Hapus</button>` : ''}</div></td></tr>`).join('')
-      : '<tr><td colspan="6" class="empty">Belum ada warga terdaftar.</td></tr>';
+      : '<tr><td colspan="5" class="empty">Belum ada warga terdaftar.</td></tr>';
     document.querySelectorAll('#wargaBody img.thumb').forEach(img => img.onclick = () => openLightbox(img.src, img.dataset.cap));
     document.querySelectorAll('[data-detail]').forEach(b => b.onclick = () => openWargaDetail(b.dataset.detail));
     document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
       if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Yakin hapus?'; return; }
       await api('/warga/' + b.dataset.del, {method:'DELETE'}); loadWarga();
     });
-  } catch { $('#wargaBody').innerHTML = '<tr><td colspan="6" class="empty err">Gagal memuat data warga.</td></tr>'; }
+  } catch { $('#wargaBody').innerHTML = '<tr><td colspan="5" class="empty err">Gagal memuat data warga.</td></tr>'; }
 }
 
 /* ---------- Kelola Karyawan ---------- */
