@@ -34,11 +34,15 @@ impl FaceEmbedder {
         let env = ort::init().build().ok()?;
 
         let det_session = if Path::new(&det_path).exists() {
-            match Session::builder(&env)
-                .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3))
-                .and_then(|b| b.with_intra_threads(threads))
-                .and_then(|b| b.commit_from_file(&det_path))
-            {
+            let det_res: Result<Session, String> = (|| {
+                let b = Session::builder(&env).map_err(|e| e.to_string())?;
+                let b = b
+                    .with_optimization_level(GraphOptimizationLevel::Level3)
+                    .map_err(|e| e.to_string())?;
+                let b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
+                b.commit_from_file(&det_path).map_err(|e| e.to_string())
+            })();
+            match det_res {
                 Ok(sess) => {
                     tracing::info!("YuNet face detector siap dari '{}'", det_path);
                     Some(Mutex::new(sess))
