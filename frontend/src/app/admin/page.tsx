@@ -705,7 +705,7 @@ export default function AdminDashboardPage() {
                   onChange={(e) =>
                     setPetugasModal({ ...petugasModal, username: e.target.value })
                   }
-                  className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] px-3 text-base"
+                  className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A] placeholder-[#64748B]"
                 />
               </div>
             )}
@@ -715,7 +715,7 @@ export default function AdminDashboardPage() {
                 required
                 value={petugasModal.nama}
                 onChange={(e) => setPetugasModal({ ...petugasModal, nama: e.target.value })}
-                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] px-3 text-base"
+                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A] placeholder-[#64748B]"
               />
             </div>
             <div>
@@ -728,7 +728,7 @@ export default function AdminDashboardPage() {
                     role: e.target.value as "petugas" | "admin",
                   })
                 }
-                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base"
+                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A]"
               >
                 <option value="petugas">petugas</option>
                 <option value="admin">admin</option>
@@ -745,14 +745,14 @@ export default function AdminDashboardPage() {
                 onChange={(e) =>
                   setPetugasModal({ ...petugasModal, password: e.target.value })
                 }
-                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] px-3 text-base"
+                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A] placeholder-[#64748B]"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setPetugasModal(null)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] px-4 text-base"
+                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
               >
                 Batal
               </button>
@@ -794,7 +794,7 @@ export default function AdminDashboardPage() {
                   onChange={(e) =>
                     setWargaEditModal({ ...wargaEditModal, [field]: e.target.value })
                   }
-                  className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] px-3 text-base"
+                  className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A]"
                 />
               </div>
             ))}
@@ -802,7 +802,7 @@ export default function AdminDashboardPage() {
               <button
                 type="button"
                 onClick={() => setWargaEditModal(null)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] px-4 text-base"
+                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
               >
                 Batal
               </button>
@@ -835,14 +835,14 @@ export default function AdminDashboardPage() {
                 rows={3}
                 value={banModal.reason}
                 onChange={(e) => setBanModal({ ...banModal, reason: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-base"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-base text-[#0F172A]"
               />
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setBanModal(null)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] px-4 text-base"
+                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
               >
                 Batal
               </button>
