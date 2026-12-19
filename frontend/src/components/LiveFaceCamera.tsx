@@ -41,6 +41,7 @@ export function LiveFaceCamera({
   label = "Foto Wajah Langsung",
 }: LiveFaceCameraProps) {
   const [facing, setFacing] = useState<"user" | "environment">(defaultFacing);
+  const [flipHorizontal, setFlipHorizontal] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<string>(LIVENESS_CHALLENGES[0]);
@@ -139,7 +140,14 @@ export function LiveFaceCamera({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    if (flipHorizontal) {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    if (flipHorizontal) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
 
     // Draw subtle timestamp watermark (WIB / Asia/Jakarta) at bottom-right
     const stamp = formatWibWatermark();
@@ -182,13 +190,22 @@ export function LiveFaceCamera({
           </p>
         </div>
         {!value && (
-          <button
-            type="button"
-            onClick={handleSwitchCamera}
-            className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
-          >
-            {facing === "user" ? "Kamera: Depan (Ganti)" : "Kamera: Belakang (Ganti)"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleSwitchCamera}
+              className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+            >
+              {facing === "user" ? "Kamera: Depan (Ganti)" : "Kamera: Belakang (Ganti)"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFlipHorizontal((v) => !v)}
+              className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+            >
+              {flipHorizontal ? "Mirror: Aktif" : "Mirror: Nonaktif"}
+            </button>
+          </div>
         )}
       </div>
 
@@ -233,6 +250,7 @@ export function LiveFaceCamera({
               ref={videoRef}
               playsInline
               muted
+              style={{ transform: flipHorizontal ? "scaleX(-1)" : "none" }}
               className={`max-h-80 w-full object-cover ${cameraActive ? "block" : "hidden"}`}
             />
             {!cameraActive && (
