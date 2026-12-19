@@ -211,27 +211,19 @@ def create_warga(body: WargaReq, user: dict = Depends(require_role("petugas", "a
     nama = body.nama.strip()
     if not nama:
         raise HTTPException(status_code=400, detail="Nama wajib diisi")
-    if len(body.images) != 3:
-        raise HTTPException(status_code=400, detail="Wajib tepat 3 foto")
+    if len(body.images) != 1:
+        raise HTTPException(status_code=400, detail="Wajib 1 foto")
 
-    embeddings = []
-    first_img = None
-    for idx, data_url in enumerate(body.images):
-        try:
-            img = decode_data_url(data_url)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        if idx == 0:
-            first_img = img
-        emb = get_embedding(img)
-        if emb is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Wajah tidak terdeteksi pada foto ke-{idx + 1}",
-            )
-        embeddings.append(emb)
-
-    avg_emb = average_embeddings(embeddings)
+    try:
+        first_img = decode_data_url(body.images[0])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    avg_emb = get_embedding(first_img)
+    if avg_emb is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Wajah tidak terdeteksi pada foto. Pastikan jarak dekat dan cahaya cukup.",
+        )
     with _warga_lock:
         matched_id, _ = match_embedding(avg_emb)
         if matched_id is not None:

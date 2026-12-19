@@ -103,7 +103,7 @@ function enterApp(user, token) {
   localStorage.setItem('gw_token', token);
   $('#login').hidden = true; $('#app').hidden = false;
   $('#whoUser').textContent = `${user.nama} · ${ROLE_LABEL[user.role]}`;
-  $('#regByInfo').textContent = `Ambil 3 foto. Akan tercatat didaftarkan oleh: ${user.nama}.`;
+  $('#regByInfo').textContent = `Ambil 1 foto wajah dari jarak dekat. Akan tercatat didaftarkan oleh: ${user.nama}.`;
   document.querySelectorAll('.rail>button[data-view]').forEach(b => b.hidden = !ACCESS[user.role].includes(b.dataset.view));
   show(ACCESS[user.role][0]);
 }
@@ -157,7 +157,7 @@ function renderResult(r) {
   if (r.status === 'noface') {
     ban.className = 'banner nof'; ban.textContent = 'Wajah tidak terdeteksi';
     $('#resPhoto').src = S.scanImg; $('#resName').textContent = 'Tidak ada wajah di kamera';
-    $('#resDetail').textContent = 'Pastikan kamera tidak tertutup, wajah menghadap depan, dan cahaya cukup.';
+    $('#resDetail').textContent = 'Pastikan kamera tidak tertutup, wajah menghadap depan dari jarak dekat (tidak bisa dari jauh), dan cahaya cukup.';
     act.innerHTML = '<button class="btn primary" id="again" type="button">Scan ulang</button>';
     $('#again').onclick = () => { $('#result').hidden = true; $('#btnScan').click(); };
     return;
@@ -198,16 +198,14 @@ function renderResult(r) {
 /* ---------- Daftar ---------- */
 function renderShots() {
   const el = $('#shots'); el.innerHTML = '';
-  for (let i = 0; i < 3; i++) {
-    const d = document.createElement('div'); d.className = 'slot' + (S.shots[i] ? ' full' : '');
-    if (S.shots[i]) { d.innerHTML = `<img alt="Foto ${i + 1}" src="${S.shots[i]}"><button type="button" aria-label="Hapus foto ${i + 1}">×</button>`;
-      d.querySelector('button').onclick = () => { S.shots.splice(i, 1); renderShots(); }; }
-    el.appendChild(d);
-  }
-  $('#btnSave').disabled = S.shots.length < 3;
-  $('#btnShot').disabled = S.shots.length >= 3;
+  const d = document.createElement('div'); d.className = 'slot' + (S.shots[0] ? ' full' : '');
+  if (S.shots[0]) { d.innerHTML = `<img alt="Foto warga" src="${S.shots[0]}"><button type="button" aria-label="Hapus foto">×</button>`;
+    d.querySelector('button').onclick = () => { S.shots = []; renderShots(); }; }
+  el.appendChild(d);
+  $('#btnSave').disabled = S.shots.length < 1;
+  $('#btnShot').disabled = S.shots.length >= 1;
 }
-$('#btnShot').onclick = () => { if (S.shots.length < 3) { S.shots.push(snap($('#camReg'))); renderShots(); } };
+$('#btnShot').onclick = () => { if (S.shots.length < 1) { S.shots.push(snap($('#camReg'))); renderShots(); } };
 $('#regForm').onsubmit = async e => {
   e.preventDefault(); $('#regErr').hidden = true;
   const btn = $('#btnSave'); btn.disabled = true; btn.textContent = 'Menyimpan…';
@@ -216,7 +214,7 @@ $('#regForm').onsubmit = async e => {
     toast(`${$('#rName').value.trim()} sudah terdaftar`);
     S.shots = []; $('#regForm').reset(); renderShots();
   } catch (err) { $('#regErr').textContent = err.message; $('#regErr').hidden = false; }
-  btn.textContent = 'Simpan warga'; btn.disabled = S.shots.length < 3;
+  btn.textContent = 'Simpan warga'; btn.disabled = S.shots.length < 1;
 };
 renderShots();
 
