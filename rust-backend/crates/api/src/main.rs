@@ -66,6 +66,14 @@ pub(crate) struct ErrorBody {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matched_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    similarity: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ban_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    banned_at: Option<DateTime<Utc>>,
 }
 
 pub(crate) fn api_error(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<ErrorBody>) {
@@ -75,6 +83,10 @@ pub(crate) fn api_error(status: StatusCode, msg: impl Into<String>) -> (StatusCo
             detail: msg.into(),
             code: None,
             message: None,
+            matched_by: None,
+            similarity: None,
+            ban_reason: None,
+            banned_at: None,
         }),
     )
 }
@@ -91,6 +103,10 @@ pub(crate) fn api_error_coded(
             detail: m.clone(),
             code: Some(code.into()),
             message: Some(m),
+            matched_by: None,
+            similarity: None,
+            ban_reason: None,
+            banned_at: None,
         }),
     )
 }
@@ -457,7 +473,61 @@ async fn insert_resident_inner(
     let rl_key = format!("rl:nik:{}", hex_preview(&nik_hash));
     check_rate_limit(state, &rl_key, state.rate_nik_per_min).await?;
 
-    // Check duplicate NIK before saving — never leak ban status in public response.
+    // Check if NIK or face matches ANY banned resident BEFORE creating row / QR token.
+    let mut new_emb_vec: Option<Vec<f32>> = None;
+    if let Some(ref b) = face_embedding {
+        new_emb_vec = Some(bytes_to_embedding(b));
+    }
+    let banned_rows = sqlx::query(
+        "SELECT id, nik_hash, face_embedding, ban_reason, banned_at FROM residents WHERE is_banned = TRUE",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("registration ban check error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa status ban")
+    })?;
+
+    for b in banned_rows {
+        let b_nik_hash: Vec<u8> = b.get("nik_hash");
+        let b_emb_bytes: Option<Vec<u8>> = b.get("face_embedding");
+        let nik_hit = b_nik_hash == nik_hash;
+        let sim_opt: Option<f32> = match (&new_emb_vec, &b_emb_bytes) {
+            (Some(ce), Some(bb)) => Some(cosine_similarity(ce, &bytes_to_embedding(bb))),
+            _ => None,
+        };
+        let face_hit = sim_opt.is_some_and(|s| s >= state.face_match_threshold);
+
+        if nik_hit || face_hit {
+            let reason: Option<String> = b.get("ban_reason");
+            let banned_at: Option<DateTime<Utc>> = b.get("banned_at");
+            let matched_by = if nik_hit && face_hit {
+                "both"
+            } else if nik_hit {
+                "nik"
+            } else {
+                "face"
+            };
+            let msg = format!(
+                "Pendaftaran ditolak karena warga sedang di-ban. Alasan: {}",
+                reason.as_deref().unwrap_or("-")
+            );
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    detail: msg.clone(),
+                    code: Some("WARGA_BANNED".to_string()),
+                    message: Some(msg),
+                    matched_by: Some(matched_by.to_string()),
+                    similarity: sim_opt,
+                    ban_reason: reason,
+                    banned_at,
+                }),
+            ));
+        }
+    }
+
+    // Check duplicate NIK before saving.
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM residents WHERE nik_hash = $1)")
             .bind(&nik_hash)
@@ -1091,6 +1161,10 @@ async fn petugas_checkin_warga(
                         "Warga ini sudah check-in hari ini ({}). Isi alasan jika tetap ingin override.",
                         last_at.to_rfc3339()
                     )),
+                    matched_by: None,
+                    similarity: None,
+                    ban_reason: None,
+                    banned_at: None,
                 }),
             ));
         }
@@ -1507,7 +1581,7 @@ async fn main() -> anyhow::Result<()> {
     let face_match_threshold: f32 = std::env::var("FACE_MATCH_THRESHOLD")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(0.58);
+        .unwrap_or(0.363);
 
     let face_embedder = FaceEmbedder::from_env().map(Arc::new);
 

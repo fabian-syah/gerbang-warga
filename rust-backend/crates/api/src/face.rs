@@ -1,24 +1,28 @@
 use std::{path::Path, sync::Mutex};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use image::imageops::FilterType;
+use image::{imageops::FilterType, DynamicImage, RgbImage};
 use ort::{
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
 
 pub struct FaceEmbedder {
-    session: Mutex<Session>,
+    det_session: Option<Mutex<Session>>,
+    rec_session: Mutex<Session>,
 }
 
 impl FaceEmbedder {
     pub fn from_env() -> Option<Self> {
-        let path = std::env::var("FACE_REC_MODEL")
+        let rec_path = std::env::var("FACE_REC_MODEL")
             .unwrap_or_else(|_| "/app/face-models/face_recognition_sface_2021dec.onnx".to_string());
-        if !Path::new(&path).exists() {
+        let det_path = std::env::var("FACE_DET_MODEL")
+            .unwrap_or_else(|_| "/app/face-models/face_detection_yunet_2023mar.onnx".to_string());
+
+        if !Path::new(&rec_path).exists() {
             tracing::warn!(
                 "Model face recognition tidak ditemukan di '{}', pencocokan wajah nonaktif sementara",
-                path
+                rec_path
             );
             return None;
         }
@@ -28,19 +32,133 @@ impl FaceEmbedder {
             .unwrap_or(2);
 
         let env = ort::init().build().ok()?;
-        let session = Session::builder(&env)
+
+        let det_session = if Path::new(&det_path).exists() {
+            match Session::builder(&env)
+                .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3))
+                .and_then(|b| b.with_intra_threads(threads))
+                .and_then(|b| b.commit_from_file(&det_path))
+            {
+                Ok(sess) => {
+                    tracing::info!("YuNet face detector siap dari '{}'", det_path);
+                    Some(Mutex::new(sess))
+                }
+                Err(e) => {
+                    tracing::warn!("Gagal memuat YuNet '{}': {} (fallback ke center-crop)", det_path, e);
+                    None
+                }
+            }
+        } else {
+            tracing::warn!("Model YuNet tidak ditemukan di '{}', fallback ke center-crop", det_path);
+            None
+        };
+
+        let rec_session = Session::builder(&env)
             .ok()?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .ok()?
             .with_intra_threads(threads)
             .ok()?
-            .commit_from_file(&path)
+            .commit_from_file(&rec_path)
             .ok()?;
 
-        tracing::info!("FaceEmbedder SFace siap dari '{}'", path);
+        tracing::info!("FaceEmbedder SFace siap dari '{}'", rec_path);
         Some(Self {
-            session: Mutex::new(session),
+            det_session,
+            rec_session: Mutex::new(rec_session),
         })
+    }
+
+    /// Detect the highest-scoring face using YuNet (320x320 input).
+    /// Returns (x1, y1, x2, y2) in original image coordinates.
+    fn detect_best_face(&self, rgb: &RgbImage) -> Option<(u32, u32, u32, u32)> {
+        let det_mutex = self.det_session.as_ref()?;
+        let (orig_w, orig_h) = rgb.dimensions();
+        let det_size = 320u32;
+        let resized = image::imageops::resize(rgb, det_size, det_size, FilterType::Triangle);
+
+        // YuNet expects [1, 3, 320, 320] float32 in BGR order [0..255]
+        let plane = (det_size * det_size) as usize;
+        let mut input = vec![0.0f32; 3 * plane];
+        for y in 0..det_size {
+            for x in 0..det_size {
+                let p = resized.get_pixel(x, y);
+                let idx = (y * det_size + x) as usize;
+                input[idx] = p[2] as f32;
+                input[plane + idx] = p[1] as f32;
+                input[2 * plane + idx] = p[0] as f32;
+            }
+        }
+
+        let tensor = Tensor::from_array(([1usize, 3, det_size as usize, det_size as usize], input)).ok()?;
+        let mut sess = det_mutex.lock().ok()?;
+        let outputs = sess.run(ort::inputs![tensor]).ok()?;
+
+        // YuNet outputs 12 tensors: cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32, kps_8, kps_16, kps_32
+        if outputs.len() < 9 {
+            return None;
+        }
+
+        let scale_x = orig_w as f32 / det_size as f32;
+        let scale_y = orig_h as f32 / det_size as f32;
+
+        let mut best_score = 0.45f32;
+        let mut best_box: Option<(u32, u32, u32, u32)> = None;
+
+        for (i, stride) in [8usize, 16, 32].iter().enumerate() {
+            let (_, cls) = outputs[i].try_extract_tensor::<f32>().ok()?;
+            let (_, obj) = outputs[3 + i].try_extract_tensor::<f32>().ok()?;
+            let (_, bbox) = outputs[6 + i].try_extract_tensor::<f32>().ok()?;
+
+            let cols = (det_size as usize) / stride;
+            let rows = (det_size as usize) / stride;
+
+            for r in 0..rows {
+                for c in 0..cols {
+                    let idx = r * cols + c;
+                    if idx >= cls.len() || idx >= obj.len() || (idx * 4 + 3) >= bbox.len() {
+                        continue;
+                    }
+                    let score = (cls[idx].clamp(0.0, 1.0) * obj[idx].clamp(0.0, 1.0)).sqrt();
+                    if score > best_score {
+                        best_score = score;
+                        let cx = (c as f32 + bbox[idx * 4]) * (*stride as f32);
+                        let cy = (r as f32 + bbox[idx * 4 + 1]) * (*stride as f32);
+                        let bw = bbox[idx * 4 + 2].exp() * (*stride as f32);
+                        let bh = bbox[idx * 4 + 3].exp() * (*stride as f32);
+
+                        // Expand slightly (15%) for cleaner SFace framing
+                        let pad_x = bw * 0.15;
+                        let pad_y = bh * 0.15;
+                        let x1 = ((cx - bw * 0.5 - pad_x) * scale_x).max(0.0) as u32;
+                        let y1 = ((cy - bh * 0.5 - pad_y) * scale_y).max(0.0) as u32;
+                        let x2 = ((cx + bw * 0.5 + pad_x) * scale_x).min(orig_w as f32) as u32;
+                        let y2 = ((cy + bh * 0.5 + pad_y) * scale_y).min(orig_h as f32) as u32;
+
+                        if x2 > x1 + 20 && y2 > y1 + 20 {
+                            best_box = Some((x1, y1, x2, y2));
+                        }
+                    }
+                }
+            }
+        }
+
+        best_box
+    }
+
+    fn crop_face(&self, img: &DynamicImage) -> RgbImage {
+        let rgb = img.to_rgb8();
+        if let Some((x1, y1, x2, y2)) = self.detect_best_face(&rgb) {
+            let cw = x2 - x1;
+            let ch = y2 - y1;
+            return image::imageops::crop_imm(&rgb, x1, y1, cw, ch).to_image();
+        }
+        // Fallback center-crop to square
+        let (w, h) = rgb.dimensions();
+        let side = w.min(h);
+        let cx = (w - side) / 2;
+        let cy = (h - side) / 2;
+        image::imageops::crop_imm(&rgb, cx, cy, side, side).to_image()
     }
 
     /// Decode a `data:image/...;base64,...` string and compute an L2-normalized 128-dim SFace embedding.
@@ -53,12 +171,7 @@ impl FaceEmbedder {
         let bytes = STANDARD.decode(b64)?;
         let img = image::load_from_memory(&bytes)?;
 
-        // Center-crop to square so face fills the 112x112 SFace input cleanly
-        let (w, h) = (img.width(), img.height());
-        let side = w.min(h);
-        let cx = (w - side) / 2;
-        let cy = (h - side) / 2;
-        let cropped = image::imageops::crop_imm(&img, cx, cy, side, side).to_image();
+        let cropped = self.crop_face(&img);
         let resized = image::imageops::resize(&cropped, 112, 112, FilterType::Triangle);
 
         // SFace expects [1, 3, 112, 112] float32 in BGR order [0..255]
@@ -76,7 +189,7 @@ impl FaceEmbedder {
 
         let tensor = Tensor::from_array(([1usize, 3, 112, 112], input))?;
         let mut sess = self
-            .session
+            .rec_session
             .lock()
             .map_err(|_| anyhow::anyhow!("face session mutex poisoned"))?;
         let outputs = sess.run(ort::inputs![tensor])?;

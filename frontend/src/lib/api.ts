@@ -28,12 +28,23 @@ export function clearPetugasToken() {
 export class ApiError extends Error {
   status: number;
   code?: string;
+  banReason?: string;
+  matchedBy?: string;
+  similarity?: number;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    extra?: { banReason?: string; matchedBy?: string; similarity?: number }
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.banReason = extra?.banReason;
+    this.matchedBy = extra?.matchedBy;
+    this.similarity = extra?.similarity;
   }
 }
 
@@ -41,14 +52,19 @@ async function parseApiError(res: Response): Promise<ApiError> {
   try {
     const data = await res.json();
     const code = typeof data?.code === "string" ? data.code : undefined;
+    const extra = {
+      banReason: typeof data?.ban_reason === "string" ? data.ban_reason : undefined,
+      matchedBy: typeof data?.matched_by === "string" ? data.matched_by : undefined,
+      similarity: typeof data?.similarity === "number" ? data.similarity : undefined,
+    };
     if (typeof data?.message === "string" && data.message.trim()) {
-      return new ApiError(data.message, res.status, code);
+      return new ApiError(data.message, res.status, code, extra);
     }
     if (typeof data?.detail === "string" && data.detail.trim()) {
-      return new ApiError(data.detail, res.status, code);
+      return new ApiError(data.detail, res.status, code, extra);
     }
     if (typeof data?.error === "string" && data.error.trim()) {
-      return new ApiError(data.error, res.status, code);
+      return new ApiError(data.error, res.status, code, extra);
     }
   } catch {
     // ignore parse error

@@ -117,6 +117,11 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
   const [showPhotoOnMobile, setShowPhotoOnMobile] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [duplicateNik, setDuplicateNik] = useState<string | null>(null);
+  const [bannedInfo, setBannedInfo] = useState<{
+    reason: string;
+    matchedBy?: string;
+    similarity?: number;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -232,6 +237,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
 
     setSubmitting(true);
     setDuplicateNik(null);
+    setBannedInfo(null);
     try {
       const editedFields: string[] = [];
       if (ocrBaseline) {
@@ -268,7 +274,14 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       setQrDataUrl(qrImg);
       setStep("ticket");
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 409 || err.code === "NIK_ALREADY_REGISTERED")) {
+      if (err instanceof ApiError && (err.status === 403 || err.code === "WARGA_BANNED")) {
+        setBannedInfo({
+          reason: err.banReason || "Sedang dalam daftar ban.",
+          matchedBy: err.matchedBy,
+          similarity: err.similarity,
+        });
+        setErrorMsg("Pendaftaran ditolak karena warga sedang di-ban.");
+      } else if (err instanceof ApiError && (err.status === 409 || err.code === "NIK_ALREADY_REGISTERED")) {
         setDuplicateNik(nikClean);
         setErrorMsg("NIK ini sudah terdaftar sebelumnya.");
       } else {
@@ -293,6 +306,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
     setQrDataUrl(null);
     setErrorMsg(null);
     setDuplicateNik(null);
+    setBannedInfo(null);
     setShowPhotoOnMobile(false);
     if (cameraInputRef.current) cameraInputRef.current.value = "";
     if (galleryInputRef.current) galleryInputRef.current.value = "";
@@ -374,9 +388,32 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       {errorMsg && (
         <div
           role="alert"
-          className="mb-6 space-y-3 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-5 py-4 text-base font-medium text-[#991B1B]"
+          className={`mb-6 space-y-2 rounded-xl border-2 px-5 py-4 text-base font-medium ${
+            bannedInfo
+              ? "border-[#DC2626] bg-[#FEF2F2] text-[#7F1D1D]"
+              : "border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]"
+          }`}
         >
-          <p>{errorMsg}</p>
+          <p className={bannedInfo ? "text-lg font-bold text-[#991B1B]" : ""}>
+            {errorMsg}
+          </p>
+          {bannedInfo && (
+            <div className="space-y-1 text-base text-[#7F1D1D]">
+              <p>
+                Terdeteksi lewat:{" "}
+                <span className="font-bold uppercase">
+                  {bannedInfo.matchedBy === "both"
+                    ? "NIK & Wajah"
+                    : bannedInfo.matchedBy === "face"
+                      ? `Wajah${bannedInfo.similarity !== undefined ? ` (${(bannedInfo.similarity * 100).toFixed(1)}%)` : ""}`
+                      : "NIK"}
+                </span>
+              </p>
+              <p>
+                Alasan Ban: <span className="font-bold">{bannedInfo.reason}</span>
+              </p>
+            </div>
+          )}
           {duplicateNik && (
             <Link
               href={

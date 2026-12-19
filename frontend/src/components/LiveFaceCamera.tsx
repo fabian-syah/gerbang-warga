@@ -2,11 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const LIVENESS_CHALLENGES = [
-  "Tengok sedikit ke kiri",
-  "Tengok sedikit ke kanan",
-  "Kedipkan mata",
-] as const;
+type LivenessDir = "left" | "right";
+
+const CHALLENGES: { dir: LivenessDir; label: string }[] = [
+  { dir: "left", label: "Tengok sedikit ke kiri" },
+  { dir: "right", label: "Tengok sedikit ke kanan" },
+];
+
+const ANALYSIS_W = 80;
+const ANALYSIS_H = 60;
+const TURN_THRESHOLD = 2.0; // min horizontal shift (out of 80px) of skin/face centroid
 
 function formatWibWatermark(): string {
   const now = new Date();
@@ -21,6 +26,59 @@ function formatWibWatermark(): string {
     hour12: false,
   });
   return `${formatted.replace(/\./g, ":")} WIB`;
+}
+
+function measureFaceCentroid(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  flipHorizontal: boolean
+): { cx: number | null; gray: Uint8Array } {
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const gray = new Uint8Array(ANALYSIS_W * ANALYSIS_H);
+  if (!ctx) return { cx: null, gray };
+
+  if (flipHorizontal) {
+    ctx.save();
+    ctx.translate(ANALYSIS_W, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, 0, 0, ANALYSIS_W, ANALYSIS_H);
+    ctx.restore();
+  } else {
+    ctx.drawImage(video, 0, 0, ANALYSIS_W, ANALYSIS_H);
+  }
+
+  const { data } = ctx.getImageData(0, 0, ANALYSIS_W, ANALYSIS_H);
+  let sumX = 0;
+  let skinCount = 0;
+
+  for (let y = 0; y < ANALYSIS_H; y++) {
+    for (let x = 0; x < ANALYSIS_W; x++) {
+      const p = (y * ANALYSIS_W + x) * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      // Luma & YCbCr skin-tone range
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      gray[y * ANALYSIS_W + x] = luma;
+      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+      if (cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173 && luma > 40) {
+        sumX += x;
+        skinCount++;
+      }
+    }
+  }
+
+  const cx = skinCount >= 80 ? sumX / skinCount : null;
+  return { cx, gray };
+}
+
+function meanAbsDiff(a: Uint8Array, b: Uint8Array): number {
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff += Math.abs(a[i] - b[i]);
+  }
+  return diff / a.length;
 }
 
 interface LiveFaceCameraProps {
@@ -44,30 +102,26 @@ export function LiveFaceCamera({
   const [flipHorizontal, setFlipHorizontal] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [challenge, setChallenge] = useState<string>(LIVENESS_CHALLENGES[0]);
-  const [countdown, setCountdown] = useState<number | null>(null);
-  const [livenessReady, setLivenessReady] = useState(!requireLiveness);
+
+  const [challenge, setChallenge] = useState<{ dir: LivenessDir; label: string }>(CHALLENGES[0]);
+  const [verifying, setVerifying] = useState(false);
+  const [livenessPassed, setLivenessPassed] = useState(!requireLiveness);
+  const [progressText, setProgressText] = useState<string>("");
+  const [progressPct, setProgressPct] = useState<number>(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const analysisCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baselineXRef = useRef<number | null>(null);
+  const baselineGrayRef = useRef<Uint8Array | null>(null);
+  const hitStreakRef = useRef<number>(0);
 
   useEffect(() => {
-    const picked = LIVENESS_CHALLENGES[Math.floor(Math.random() * LIVENESS_CHALLENGES.length)];
+    const picked = CHALLENGES[Math.floor(Math.random() * CHALLENGES.length)];
     setChallenge(picked);
-    onChallengeChange?.(picked);
+    onChallengeChange?.(picked.label);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (countdown === null) return;
-    if (countdown <= 0) {
-      setCountdown(null);
-      setLivenessReady(true);
-      return;
-    }
-    const timer = window.setTimeout(() => setCountdown((c) => (c !== null ? c - 1 : null)), 1000);
-    return () => window.clearTimeout(timer);
-  }, [countdown]);
 
   const stopStream = useCallback(() => {
     if (streamRef.current) {
@@ -75,6 +129,7 @@ export function LiveFaceCamera({
       streamRef.current = null;
     }
     setCameraActive(false);
+    setVerifying(false);
   }, []);
 
   const startCamera = useCallback(
@@ -115,6 +170,68 @@ export function LiveFaceCamera({
     };
   }, [stopStream]);
 
+  // Real-time head-turn detection loop (checks skin/face centroid shift + real frame motion)
+  useEffect(() => {
+    if (!verifying || !cameraActive || livenessPassed) return;
+
+    if (!analysisCanvasRef.current) {
+      const c = document.createElement("canvas");
+      c.width = ANALYSIS_W;
+      c.height = ANALYSIS_H;
+      analysisCanvasRef.current = c;
+    }
+
+    const interval = window.setInterval(() => {
+      const video = videoRef.current;
+      const canvas = analysisCanvasRef.current;
+      if (!video || !canvas || !video.videoWidth) return;
+
+      const { cx, gray } = measureFaceCentroid(video, canvas, flipHorizontal);
+      if (cx === null) {
+        setProgressText("Wajah belum terdeteksi — posisikan wajah menghadap kamera.");
+        setProgressPct(0);
+        hitStreakRef.current = 0;
+        return;
+      }
+
+      if (baselineXRef.current === null || baselineGrayRef.current === null) {
+        baselineXRef.current = cx;
+        baselineGrayRef.current = gray;
+        setProgressText(`Posisi awal terekam. Sekarang: ${challenge.label}`);
+        setProgressPct(10);
+        return;
+      }
+
+      const deltaX = cx - baselineXRef.current;
+      const motion = meanAbsDiff(gray, baselineGrayRef.current);
+      // Screen-left = smaller X when un-mirrored; when facing user un-mirrored, turning left moves face right/left depending on camera
+      const signedShift = challenge.dir === "left" ? -deltaX : deltaX;
+      const absShift = Math.abs(deltaX);
+      const pct = Math.min(100, Math.round((Math.max(signedShift, absShift * 0.7) / TURN_THRESHOLD) * 100));
+      setProgressPct(pct);
+
+      const movedEnough =
+        motion >= 3.5 &&
+        (signedShift >= TURN_THRESHOLD || (absShift >= TURN_THRESHOLD * 1.4 && motion >= 6.0));
+
+      if (movedEnough) {
+        hitStreakRef.current += 1;
+        setProgressText("Gerakan terdeteksi! Tahan sebentar...");
+        if (hitStreakRef.current >= 2) {
+          setLivenessPassed(true);
+          setVerifying(false);
+          setProgressPct(100);
+          setProgressText("Verifikasi gerak berhasil! Silakan tekan Ambil Foto Wajah.");
+        }
+      } else {
+        hitStreakRef.current = 0;
+        setProgressText(`Silakan ${challenge.label.toLowerCase()}... (${pct}%)`);
+      }
+    }, 150);
+
+    return () => window.clearInterval(interval);
+  }, [verifying, cameraActive, livenessPassed, challenge, flipHorizontal]);
+
   function handleSwitchCamera() {
     const next = facing === "user" ? "environment" : "user";
     setFacing(next);
@@ -123,14 +240,20 @@ export function LiveFaceCamera({
     }
   }
 
-  function handleStartLiveness() {
-    setLivenessReady(false);
-    setCountdown(3);
+  function handleStartVerification() {
+    baselineXRef.current = null;
+    baselineGrayRef.current = null;
+    hitStreakRef.current = 0;
+    setProgressPct(0);
+    setProgressText("Merekam posisi awal wajah...");
+    setLivenessPassed(false);
+    setVerifying(true);
   }
 
   function handleCapture() {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
+    if (requireLiveness && !livenessPassed) return;
 
     const maxW = 640;
     const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
@@ -173,8 +296,13 @@ export function LiveFaceCamera({
 
   function handleRetake() {
     onChange(null);
-    setLivenessReady(!requireLiveness);
-    setCountdown(null);
+    baselineXRef.current = null;
+    baselineGrayRef.current = null;
+    hitStreakRef.current = 0;
+    setProgressPct(0);
+    setProgressText("");
+    setLivenessPassed(!requireLiveness);
+    setVerifying(false);
     void startCamera(facing);
   }
 
@@ -234,13 +362,26 @@ export function LiveFaceCamera({
       ) : (
         <div className="mt-4 space-y-3">
           {requireLiveness && cameraActive && (
-            <div className="rounded-lg border border-[#93C5FD] bg-[#EFF6FF] px-4 py-3 text-sm text-[#1E3A8A]">
-              Instruksi: <span className="font-bold">{challenge}</span>
-              {countdown !== null && (
-                <span className="ml-2 font-mono font-bold">({countdown}...)</span>
-              )}
-              {livenessReady && (
-                <span className="ml-2 font-semibold text-[#047857]">Siap diambil!</span>
+            <div
+              className={`space-y-2 rounded-lg border px-4 py-3 text-sm ${
+                livenessPassed
+                  ? "border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46]"
+                  : "border-[#93C5FD] bg-[#EFF6FF] text-[#1E3A8A]"
+              }`}
+            >
+              <p>
+                Instruksi: <span className="font-bold">{challenge.label}</span>
+              </p>
+              {progressText && <p className="font-medium">{progressText}</p>}
+              {(verifying || livenessPassed) && (
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/80">
+                  <div
+                    className={`h-full transition-all duration-150 ${
+                      livenessPassed ? "bg-[#059669]" : "bg-[#2563EB]"
+                    }`}
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
               )}
             </div>
           )}
@@ -269,15 +410,15 @@ export function LiveFaceCamera({
               >
                 Nyalakan Kamera Wajah
               </button>
-            ) : requireLiveness && !livenessReady ? (
+            ) : requireLiveness && !livenessPassed ? (
               <>
                 <button
                   type="button"
-                  disabled={countdown !== null}
-                  onClick={handleStartLiveness}
+                  disabled={verifying}
+                  onClick={handleStartVerification}
                   className="min-h-[48px] flex-1 rounded-lg bg-[#1D4ED8] px-5 py-3 text-base font-semibold text-white hover:bg-[#1E40AF] disabled:bg-[#93C5FD]"
                 >
-                  {countdown !== null ? `Bersiap (${countdown})...` : "Siap / Mulai Verifikasi"}
+                  {verifying ? "Mendeteksi Gerakan Kepala..." : "Mulai Verifikasi Gerak"}
                 </button>
                 <button
                   type="button"
