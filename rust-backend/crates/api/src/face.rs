@@ -39,7 +39,7 @@ impl FaceEmbedder {
                 let b = b
                     .with_optimization_level(GraphOptimizationLevel::Level3)
                     .map_err(|e| e.to_string())?;
-                let b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
+                let mut b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
                 b.commit_from_file(&det_path).map_err(|e| e.to_string())
             })();
             match det_res {
