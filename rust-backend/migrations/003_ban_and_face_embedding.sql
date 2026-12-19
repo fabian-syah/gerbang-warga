@@ -1,0 +1,8 @@
+ALTER TABLE residents
+  ADD COLUMN IF NOT EXISTS face_embedding BYTEA,
+  ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS ban_reason TEXT,
+  ADD COLUMN IF NOT EXISTS banned_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS banned_by UUID REFERENCES petugas(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_residents_is_banned ON residents (is_banned) WHERE is_banned = TRUE;

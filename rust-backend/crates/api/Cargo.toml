@@ -1,0 +1,24 @@
+[package]
+name = "gerbang-api"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.7", features = ["multipart"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+gerbang-core = { path = "../core" }
+image = "0.25"
+ort = { version = "2.0.0-rc.15", features = ["download-binaries", "tls-rustls"] }
+prometheus = "0.13"
+redis = { version = "0.27", features = ["tokio-comp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "chrono"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "limit", "timeout", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }

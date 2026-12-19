@@ -5,3 +5,22 @@ venv/
 .env
 tests/photos/
 download*.jpg
+
+# Secrets & local env
+**/.env
+!.env.example
+!**/.env.example
+
+# Local DBs & build artifacts
+*.db
+*.sqlite
+*.sqlite3
+node_modules/
+.next/
+target/
+rust-backend/target/
+frontend/node_modules/
+frontend/.next/
+
+# KTP test images (personal data)
+rust-backend/test-images/

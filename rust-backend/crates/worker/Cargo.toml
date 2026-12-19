@@ -1,0 +1,19 @@
+[package]
+name = "gerbang-worker"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+gerbang-core = { path = "../core" }
+image = "0.25"
+imageproc = "0.25"
+ocrs = "0.12"
+ort = { version = "2.0.0-rc.15", features = ["download-binaries", "tls-rustls"] }
+redis = { version = "0.27", features = ["tokio-comp"] }
+regex = "1"
+rten = "0.24"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

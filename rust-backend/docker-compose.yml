@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gerbang
+      POSTGRES_PASSWORD: gerbang_secret
+      POSTGRES_DB: gerbang_warga
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gerbang -d gerbang_warga"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    environment:
+      DATABASE_URL: postgres://gerbang:gerbang_secret@postgres:5432/gerbang_warga
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 500
+      DEFAULT_POOL_SIZE: 25
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redisdata:/data
+
+  api:
+    build: .
+    command: gerbang-api
+    env_file: .env
+    volumes:
+      - ../models:/app/face-models:ro
+    depends_on:
+      - pgbouncer
+      - redis
+    ports:
+      - "8080:8080"
+
+  worker:
+    build: .
+    command: gerbang-worker
+    env_file: .env
+    depends_on:
+      - redis
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  redisdata:

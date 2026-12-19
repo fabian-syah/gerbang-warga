@@ -1,0 +1,191 @@
+export type JobStatus = "pending" | "processing" | "done" | "failed";
+
+export interface OcrResult {
+  nik: string | null;
+  nama: string | null;
+  tempat_lahir: string | null;
+  tanggal_lahir: string | null;
+  jenis_kelamin: string | null;
+  alamat: string | null;
+  rt_rw: string | null;
+  kel_desa: string | null;
+  kecamatan: string | null;
+  agama: string | null;
+  status_perkawinan: string | null;
+  pekerjaan: string | null;
+  warnings: string[];
+}
+
+export interface OcrJobResponse {
+  job_id: string;
+  status: JobStatus;
+  result?: OcrResult | null;
+  error?: string | null;
+}
+
+export interface ResidentPayload {
+  nik: string;
+  nama: string;
+  consent: boolean;
+  face_base64?: string;
+  ktp_base64?: string;
+  edited_after_ocr?: boolean;
+  edited_fields?: string[];
+  liveness_challenge?: string;
+  tempat_lahir?: string;
+  tanggal_lahir?: string;
+  jenis_kelamin?: string;
+  alamat?: string;
+  rt_rw?: string;
+  kel_desa?: string;
+  kecamatan?: string;
+  agama?: string;
+  status_perkawinan?: string;
+  pekerjaan?: string;
+}
+
+export interface ResidentResponse {
+  id: string;
+  qr_token: string;
+  nama: string;
+  nik_masked: string;
+}
+
+export interface PetugasSession {
+  id: string;
+  username: string;
+  nama: string;
+  role: "petugas" | "admin";
+}
+
+export interface AdminStats {
+  total_warga: number;
+  kunjungan_hari_ini: number;
+  total_banned: number;
+  total_petugas: number;
+}
+
+export interface AdminPetugasItem {
+  id: string;
+  username: string;
+  nama: string;
+  role: "petugas" | "admin";
+  created_at: string;
+  total_didaftarkan?: number;
+  total_discan?: number;
+}
+
+export interface MyWargaItem {
+  id: string;
+  qr_token: string | null;
+  nama: string;
+  nik: string;
+  foto_wajah_url: string | null;
+  is_banned: boolean;
+  ban_reason: string | null;
+  sumber: "didaftarkan" | "discan" | "keduanya";
+  last_action_at: string;
+  last_status: "diterima" | "ditolak" | null;
+  total_kunjungan_oleh_saya: number;
+}
+
+export interface AdminWargaItem {
+  id: string;
+  qr_token: string | null;
+  nik: string;
+  nama: string;
+  biodata: Record<string, string | undefined>;
+  is_banned: boolean;
+  ban_reason: string | null;
+  banned_at: string | null;
+  created_at: string;
+}
+
+export interface AdminBanItem {
+  id: string;
+  qr_token: string | null;
+  nik: string;
+  nama: string;
+  ban_reason: string | null;
+  banned_at: string | null;
+  banned_by_nama: string | null;
+}
+
+export interface AdminLogItem {
+  id: string;
+  warga_id: string;
+  waktu_masuk: string;
+  warga_nama: string;
+  warga_nik: string;
+  status: "diterima" | "ditolak";
+  catatan: string | null;
+  petugas_nama: string | null;
+}
+
+export interface PetugasLoginResponse {
+  token: string;
+  petugas: PetugasSession;
+}
+
+export interface KunjunganRecord {
+  id: string;
+  waktu_masuk: string;
+  status: "diterima" | "ditolak";
+  catatan: string | null;
+  petugas_nama: string | null;
+}
+
+export interface BanMatch {
+  matched_by: "nik" | "face" | "both";
+  similarity: number | null;
+  matched_warga: {
+    id: string;
+    nama: string;
+    nik: string;
+    face_photo: string | null;
+    ban_reason: string | null;
+    banned_at: string | null;
+  };
+}
+
+export interface DuplicateFaceMatch {
+  id: string;
+  nama: string;
+  nik: string;
+  similarity: number;
+  foto_wajah_url: string | null;
+}
+
+export interface AuditLogItem {
+  id: string;
+  actor_id: string | null;
+  actor_username: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  detail: string | null;
+  created_at: string;
+}
+
+export interface WargaDetailResponse {
+  id: string;
+  qr_token: string | null;
+  nik: string;
+  nama: string;
+  biodata: Record<string, string | undefined>;
+  face_photo: string | null;
+  ktp_photo: string | null;
+  edited_after_ocr: boolean;
+  edited_fields: string[];
+  liveness_challenge: string | null;
+  is_banned: boolean;
+  ban_reason: string | null;
+  banned_at: string | null;
+  ban_match: BanMatch | null;
+  duplicate_face_match: DuplicateFaceMatch | null;
+  checked_in_today_at: string | null;
+  created_at: string;
+  total_kunjungan: number;
+  total_ditolak: number;
+  riwayat_kunjungan: KunjunganRecord[];
+}

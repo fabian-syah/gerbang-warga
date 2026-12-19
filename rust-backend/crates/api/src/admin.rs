@@ -1,0 +1,995 @@
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use chrono::{DateTime, NaiveDate, Utc};
+use gerbang_core::{
+    crypto::{decrypt_aes_gcm, encrypt_aes_gcm, hash_nik},
+    nik::validate_nik,
+};
+use serde::Deserialize;
+use sqlx::Row;
+use tracing::error;
+use uuid::Uuid;
+
+use crate::{api_error, api_error_coded, lookup_warga_inner, require_admin, require_petugas, to_hex, write_audit_log, AppState, ErrorBody};
+
+pub(crate) fn mask_name(name: &str) -> String {
+    name.split_whitespace()
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => {
+                    let rest_len = chars.count();
+                    if rest_len == 0 {
+                        first.to_string()
+                    } else {
+                        format!("{}{}", first, "*".repeat(rest_len.min(4)))
+                    }
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Public endpoint: look up QR token by 16-digit NIK.
+/// Returns ONLY `qr_token` and `nama_masked` (never address, photo, full NIK, or ban status).
+pub(crate) async fn public_qr_by_nik(
+    State(state): State<AppState>,
+    Path(nik_raw): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let nik = nik_raw.trim();
+    validate_nik(nik).map_err(|_| api_error(StatusCode::BAD_REQUEST, "NIK harus 16 digit angka yang valid"))?;
+
+    let nik_hash = hash_nik(nik, &state.pepper)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
+
+    let row = sqlx::query(
+        "SELECT qr_token, nama_enc FROM residents \
+         WHERE nik_hash = $1 AND qr_token IS NOT NULL \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&nik_hash)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        error!("qr-by-nik db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencari data QR")
+    })?;
+
+    let row = row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "NIK belum terdaftar"))?;
+    let qr_token: String = row.get("qr_token");
+    let nama_enc: Vec<u8> = row.get("nama_enc");
+    let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+
+    Ok(Json(serde_json::json!({
+        "qr_token": qr_token,
+        "nama_masked": mask_name(&nama),
+    })))
+}
+
+pub(crate) async fn admin_stats(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let total_warga: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM residents")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let total_banned: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM residents WHERE is_banned = TRUE")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
+    let total_petugas: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM petugas")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let kunjungan_hari_ini: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM kunjungan WHERE waktu_masuk >= date_trunc('day', NOW())",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+
+    Ok(Json(serde_json::json!({
+        "total_warga": total_warga,
+        "kunjungan_hari_ini": kunjungan_hari_ini,
+        "total_banned": total_banned,
+        "total_petugas": total_petugas,
+    })))
+}
+
+// --- CRUD Petugas ---
+
+pub(crate) async fn admin_list_petugas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT p.id, p.username, p.nama, p.role, p.created_at, \
+                (SELECT COUNT(*) FROM residents r WHERE r.registered_by = p.id) AS total_didaftarkan, \
+                (SELECT COUNT(DISTINCT k.warga_id) FROM kunjungan k WHERE k.petugas_id = p.id) AS total_discan \
+         FROM petugas p \
+         ORDER BY p.created_at ASC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin list petugas error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat daftar petugas")
+    })?;
+
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            let id: Uuid = r.get("id");
+            let username: String = r.get("username");
+            let nama: String = r.get("nama");
+            let role: String = r.get("role");
+            let created_at: DateTime<Utc> = r.get("created_at");
+            let total_didaftarkan: i64 = r.get("total_didaftarkan");
+            let total_discan: i64 = r.get("total_discan");
+            serde_json::json!({
+                "id": id,
+                "username": username,
+                "nama": nama,
+                "role": role,
+                "created_at": created_at,
+                "total_didaftarkan": total_didaftarkan,
+                "total_discan": total_discan,
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CreatePetugasReq {
+    username: String,
+    nama: String,
+    password: String,
+    #[serde(default = "default_role")]
+    role: String,
+}
+
+fn default_role() -> String {
+    "petugas".to_string()
+}
+
+pub(crate) async fn admin_create_petugas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreatePetugasReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let username = body.username.trim().to_lowercase();
+    let nama = body.nama.trim();
+    let role = body.role.trim().to_lowercase();
+
+    if username.is_empty() || nama.is_empty() || body.password.len() < 4 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Username, nama, dan password (minimal 4 karakter) wajib diisi",
+        ));
+    }
+    if role != "petugas" && role != "admin" {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Role harus 'petugas' atau 'admin'"));
+    }
+
+    let pw_hash = to_hex(
+        &hash_nik(&body.password, &state.pepper)
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal hash password"))?,
+    );
+    let id = Uuid::new_v4();
+
+    let res = sqlx::query(
+        "INSERT INTO petugas (id, username, password_hash, nama, role) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(&username)
+    .bind(&pw_hash)
+    .bind(nama)
+    .bind(&role)
+    .execute(&state.db)
+    .await;
+
+    match res {
+        Ok(_) => Ok((
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "id": id,
+                "username": username,
+                "nama": nama,
+                "role": role,
+            })),
+        )),
+        Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
+            Err(api_error(StatusCode::CONFLICT, "Username sudah digunakan"))
+        }
+        Err(e) => {
+            error!("admin create petugas error: {}", e);
+            Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menambah petugas"))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UpdatePetugasReq {
+    nama: String,
+    role: String,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+pub(crate) async fn admin_update_petugas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdatePetugasReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let nama = body.nama.trim();
+    let role = body.role.trim().to_lowercase();
+    if nama.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Nama wajib diisi"));
+    }
+    if role != "petugas" && role != "admin" {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Role harus 'petugas' atau 'admin'"));
+    }
+
+    let res = if let Some(pw) = body.password.as_deref().filter(|s| !s.trim().is_empty()) {
+        if pw.len() < 4 {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Password baru minimal 4 karakter",
+            ));
+        }
+        let pw_hash = to_hex(
+            &hash_nik(pw, &state.pepper)
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal hash password"))?,
+        );
+        sqlx::query("UPDATE petugas SET nama = $1, role = $2, password_hash = $3 WHERE id = $4")
+            .bind(nama)
+            .bind(&role)
+            .bind(&pw_hash)
+            .bind(id)
+            .execute(&state.db)
+            .await
+    } else {
+        sqlx::query("UPDATE petugas SET nama = $1, role = $2 WHERE id = $3")
+            .bind(nama)
+            .bind(&role)
+            .bind(id)
+            .execute(&state.db)
+            .await
+    }
+    .map_err(|e| {
+        error!("admin update petugas error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memperbarui petugas")
+    })?;
+
+    if res.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Petugas tidak ditemukan"));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub(crate) async fn admin_delete_petugas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+    if session.id == id {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Tidak dapat menghapus akun admin yang sedang digunakan",
+        ));
+    }
+
+    let res = sqlx::query("DELETE FROM petugas WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin delete petugas error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menghapus petugas")
+        })?;
+
+    if res.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Petugas tidak ditemukan"));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// --- CRUD Warga ---
+
+#[derive(Deserialize)]
+pub(crate) struct WargaListQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    banned: Option<bool>,
+    #[serde(default = "default_page")]
+    page: usize,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+fn default_page() -> usize {
+    1
+}
+fn default_limit() -> usize {
+    50
+}
+
+pub(crate) async fn admin_list_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<WargaListQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT id, qr_token, nik_enc, nama_enc, payload_enc, is_banned, ban_reason, banned_at, created_at \
+         FROM residents ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin list warga error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat data warga")
+    })?;
+
+    let q_lower = query
+        .q
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut filtered = Vec::new();
+    for r in rows {
+        let is_banned: bool = r.get("is_banned");
+        if let Some(bf) = query.banned {
+            if is_banned != bf {
+                continue;
+            }
+        }
+        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nama_enc: Vec<u8> = r.get("nama_enc");
+        let payload_enc: Vec<u8> = r.get("payload_enc");
+
+        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+
+        if let Some(q) = &q_lower {
+            if !nik.to_lowercase().contains(q) && !nama.to_lowercase().contains(q) {
+                continue;
+            }
+        }
+
+        let extra: serde_json::Value = decrypt_aes_gcm(&payload_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+
+        let id: Uuid = r.get("id");
+        let qr_token: Option<String> = r.get("qr_token");
+        let ban_reason: Option<String> = r.get("ban_reason");
+        let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
+        let created_at: DateTime<Utc> = r.get("created_at");
+
+        filtered.push(serde_json::json!({
+            "id": id,
+            "qr_token": qr_token,
+            "nik": nik,
+            "nama": nama,
+            "biodata": extra,
+            "is_banned": is_banned,
+            "ban_reason": ban_reason,
+            "banned_at": banned_at,
+            "created_at": created_at,
+        }));
+    }
+
+    let total = filtered.len();
+    let page = query.page.max(1);
+    let limit = query.limit.clamp(1, 200);
+    let start = (page - 1) * limit;
+    let items: Vec<serde_json::Value> = filtered.into_iter().skip(start).take(limit).collect();
+
+    Ok(Json(serde_json::json!({
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "items": items,
+    })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UpdateWargaReq {
+    nik: String,
+    nama: String,
+    #[serde(flatten)]
+    extra: serde_json::Value,
+}
+
+pub(crate) async fn admin_update_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdateWargaReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+
+    let nik = body.nik.trim();
+    let nama = body.nama.trim();
+    validate_nik(nik).map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))?;
+    if nama.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Nama wajib diisi"));
+    }
+
+    let nik_hash = hash_nik(nik, &state.pepper)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal hash NIK"))?;
+
+    let conflict: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM residents WHERE nik_hash = $1 AND id <> $2)",
+    )
+    .bind(&nik_hash)
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin update warga dup check error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa NIK")
+    })?;
+    if conflict {
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "NIK_ALREADY_REGISTERED",
+            "NIK ini sudah digunakan oleh warga lain.",
+        ));
+    }
+    let nik_enc = encrypt_aes_gcm(nik.as_bytes(), &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi NIK"))?;
+    let nama_enc = encrypt_aes_gcm(nama.as_bytes(), &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi nama"))?;
+    let payload_bytes = serde_json::to_vec(&body.extra)
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "Biodata tidak valid"))?;
+    let payload_enc = encrypt_aes_gcm(&payload_bytes, &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi biodata"))?;
+
+    let res = sqlx::query(
+        "UPDATE residents SET nik_hash = $1, nik_enc = $2, nama_enc = $3, payload_enc = $4 WHERE id = $5",
+    )
+    .bind(&nik_hash)
+    .bind(&nik_enc)
+    .bind(&nama_enc)
+    .bind(&payload_enc)
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin update warga error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memperbarui data warga")
+    })?;
+
+    if res.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    }
+    write_audit_log(
+        &state.db,
+        &session,
+        "EDIT_WARGA",
+        "warga",
+        &id.to_string(),
+        Some(format!("Edit biodata warga {nama}")),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub(crate) async fn admin_delete_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+
+    let res = sqlx::query("DELETE FROM residents WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin delete warga error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menghapus warga")
+        })?;
+
+    if res.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    }
+    write_audit_log(
+        &state.db,
+        &session,
+        "DELETE_WARGA",
+        "warga",
+        &id.to_string(),
+        Some("Hapus permanen data warga".to_string()),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// --- Bans ---
+
+pub(crate) async fn admin_list_bans(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT r.id, r.qr_token, r.nik_enc, r.nama_enc, r.ban_reason, r.banned_at, p.nama AS banned_by_nama \
+         FROM residents r \
+         LEFT JOIN petugas p ON p.id = r.banned_by \
+         WHERE r.is_banned = TRUE \
+         ORDER BY r.banned_at DESC NULLS LAST",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin list bans error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat daftar ban")
+    })?;
+
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            let nik_enc: Vec<u8> = r.get("nik_enc");
+            let nama_enc: Vec<u8> = r.get("nama_enc");
+            let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default();
+            let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default();
+            let id: Uuid = r.get("id");
+            let qr_token: Option<String> = r.get("qr_token");
+            let ban_reason: Option<String> = r.get("ban_reason");
+            let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
+            let banned_by_nama: Option<String> = r.get("banned_by_nama");
+            serde_json::json!({
+                "id": id,
+                "qr_token": qr_token,
+                "nik": nik,
+                "nama": nama,
+                "ban_reason": ban_reason,
+                "banned_at": banned_at,
+                "banned_by_nama": banned_by_nama,
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+// --- Logs ---
+
+#[derive(Deserialize)]
+pub(crate) struct LogsQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+}
+
+pub(crate) async fn admin_list_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LogsQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT k.id, k.warga_id, k.waktu_masuk, k.status, k.catatan, \
+                r.nik_enc, r.nama_enc, p.nama AS petugas_nama \
+         FROM kunjungan k \
+         JOIN residents r ON r.id = k.warga_id \
+         LEFT JOIN petugas p ON p.id = k.petugas_id \
+         ORDER BY k.waktu_masuk DESC \
+         LIMIT 200",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin list logs error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat log kunjungan")
+    })?;
+
+    let status_filter = query
+        .status
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s == "diterima" || s == "ditolak");
+    let date_filter: Option<NaiveDate> = query
+        .date
+        .as_deref()
+        .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok());
+
+    let mut items = Vec::new();
+    for r in rows {
+        let status: String = r.get("status");
+        if let Some(sf) = &status_filter {
+            if &status != sf {
+                continue;
+            }
+        }
+        let waktu_masuk: DateTime<Utc> = r.get("waktu_masuk");
+        if let Some(df) = date_filter {
+            if waktu_masuk.date_naive() != df {
+                continue;
+            }
+        }
+        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nama_enc: Vec<u8> = r.get("nama_enc");
+        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+
+        let id: Uuid = r.get("id");
+        let warga_id: Uuid = r.get("warga_id");
+        let catatan: Option<String> = r.get("catatan");
+        let petugas_nama: Option<String> = r.get("petugas_nama");
+
+        items.push(serde_json::json!({
+            "id": id,
+            "warga_id": warga_id,
+            "waktu_masuk": waktu_masuk,
+            "warga_nama": nama,
+            "warga_nik": nik,
+            "status": status,
+            "catatan": catatan,
+            "petugas_nama": petugas_nama,
+        }));
+    }
+
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+pub(crate) async fn admin_delete_log(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+
+    let res = sqlx::query("DELETE FROM kunjungan WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin delete log error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menghapus log kunjungan")
+        })?;
+
+    if res.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Log tidak ditemukan"));
+    }
+    write_audit_log(
+        &state.db,
+        &session,
+        "DELETE_LOG",
+        "kunjungan",
+        &id.to_string(),
+        Some("Hapus log kunjungan".to_string()),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Append-only read-only endpoint for admin audit logs (no DELETE/PUT endpoints).
+pub(crate) async fn admin_list_audit_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT id, actor_id, actor_username, action, target_type, target_id, detail, created_at \
+         FROM audit_logs \
+         ORDER BY created_at DESC \
+         LIMIT 200",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin list audit logs error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat audit log")
+    })?;
+
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            let id: Uuid = r.get("id");
+            let actor_id: Option<Uuid> = r.get("actor_id");
+            let actor_username: String = r.get("actor_username");
+            let action: String = r.get("action");
+            let target_type: String = r.get("target_type");
+            let target_id: String = r.get("target_id");
+            let detail: Option<String> = r.get("detail");
+            let created_at: DateTime<Utc> = r.get("created_at");
+            serde_json::json!({
+                "id": id,
+                "actor_id": actor_id,
+                "actor_username": actor_username,
+                "action": action,
+                "target_type": target_type,
+                "target_id": target_id,
+                "detail": detail,
+                "created_at": created_at,
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AdminBanReq {
+    reason: String,
+}
+
+pub(crate) async fn admin_ban_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AdminBanReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+    let reason = body.reason.trim();
+    if reason.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Alasan ban wajib diisi"));
+    }
+    let now = Utc::now();
+    let res = sqlx::query(
+        "UPDATE residents SET is_banned = TRUE, ban_reason = $1, banned_at = $2, banned_by = $3 WHERE id = $4",
+    )
+    .bind(reason)
+    .bind(now)
+    .bind(session.id)
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin ban warga error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mem-ban warga")
+    })?;
+    if res.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    }
+    write_audit_log(
+        &state.db,
+        &session,
+        "BAN_WARGA",
+        "warga",
+        &id.to_string(),
+        Some(format!("Alasan: {reason}")),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "ok": true, "id": id, "is_banned": true })))
+}
+
+pub(crate) async fn admin_unban_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+    let res = sqlx::query(
+        "UPDATE residents SET is_banned = FALSE, ban_reason = NULL, banned_at = NULL, banned_by = NULL WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin unban warga error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencabut ban")
+    })?;
+    if res.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    }
+    write_audit_log(
+        &state.db,
+        &session,
+        "UNBAN_WARGA",
+        "warga",
+        &id.to_string(),
+        Some("Cabut ban oleh admin".to_string()),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "ok": true, "id": id, "is_banned": false })))
+}
+
+// --- Petugas: Warga Saya ---
+
+#[derive(Deserialize)]
+pub(crate) struct MyWargaQuery {
+    #[serde(default)]
+    search: Option<String>,
+    #[serde(default)]
+    filter: Option<String>,
+}
+
+pub(crate) async fn petugas_my_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MyWargaQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_petugas(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT r.id, r.qr_token, r.nik_enc, r.nama_enc, r.face_enc, \
+                r.is_banned, r.ban_reason, r.registered_by, r.created_at, \
+                (SELECT COUNT(*) FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $1) AS total_by_me, \
+                (SELECT k.waktu_masuk FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $1 ORDER BY k.waktu_masuk DESC LIMIT 1) AS last_visit_at, \
+                (SELECT k.status FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $1 ORDER BY k.waktu_masuk DESC LIMIT 1) AS last_status \
+         FROM residents r \
+         WHERE r.registered_by = $1 \
+            OR EXISTS (SELECT 1 FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $1) \
+         ORDER BY GREATEST( \
+            r.created_at, \
+            COALESCE((SELECT MAX(k.waktu_masuk) FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $1), r.created_at) \
+         ) DESC",
+    )
+    .bind(session.id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("petugas my-warga db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat daftar warga saya")
+    })?;
+
+    let search_lower = query
+        .search
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let filter_mode = query
+        .filter
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| "semua".to_string());
+
+    let mut items = Vec::new();
+    for r in rows {
+        let registered_by: Option<Uuid> = r.get("registered_by");
+        let total_by_me: i64 = r.get("total_by_me");
+        let is_registered_by_me = registered_by == Some(session.id);
+        let is_scanned_by_me = total_by_me > 0;
+        let is_banned: bool = r.get("is_banned");
+
+        let sumber = match (is_registered_by_me, is_scanned_by_me) {
+            (true, true) => "keduanya",
+            (true, false) => "didaftarkan",
+            _ => "discan",
+        };
+
+        match filter_mode.as_str() {
+            "didaftarkan" if !is_registered_by_me => continue,
+            "discan" if !is_scanned_by_me => continue,
+            "diban" if !is_banned => continue,
+            _ => {}
+        }
+
+        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nama_enc: Vec<u8> = r.get("nama_enc");
+        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+
+        if let Some(q) = &search_lower {
+            if !nik.to_lowercase().contains(q) && !nama.to_lowercase().contains(q) {
+                continue;
+            }
+        }
+
+        let face_enc: Option<Vec<u8>> = r.get("face_enc");
+        let face_photo: Option<String> = face_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+            .and_then(|b| String::from_utf8(b).ok());
+
+        let id: Uuid = r.get("id");
+        let qr_token: Option<String> = r.get("qr_token");
+        let ban_reason: Option<String> = r.get("ban_reason");
+        let created_at: DateTime<Utc> = r.get("created_at");
+        let last_visit_at: Option<DateTime<Utc>> = r.get("last_visit_at");
+        let last_status: Option<String> = r.get("last_status");
+        let last_action_at = last_visit_at.unwrap_or(created_at);
+
+        items.push(serde_json::json!({
+            "id": id,
+            "qr_token": qr_token,
+            "nama": nama,
+            "nik": nik,
+            "foto_wajah_url": face_photo,
+            "is_banned": is_banned,
+            "ban_reason": ban_reason,
+            "sumber": sumber,
+            "last_action_at": last_action_at,
+            "last_status": last_status,
+            "total_kunjungan_oleh_saya": total_by_me,
+        }));
+    }
+
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+pub(crate) async fn petugas_my_warga_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_petugas(&state, &headers).await?;
+
+    if session.role != "admin" {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                SELECT 1 FROM residents r \
+                WHERE r.id = $1 AND ( \
+                    r.registered_by = $2 \
+                    OR EXISTS (SELECT 1 FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $2) \
+                ) \
+             )",
+        )
+        .bind(id)
+        .bind(session.id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| {
+            error!("my-warga auth check error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa akses")
+        })?;
+
+        if !allowed {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "Warga ini belum pernah Anda daftarkan atau scan",
+            ));
+        }
+    }
+
+    lookup_warga_inner(&state, &id.to_string()).await
+}

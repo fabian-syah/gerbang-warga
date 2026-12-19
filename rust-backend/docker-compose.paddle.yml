@@ -1,0 +1,10 @@
+services:
+  paddle-ocr-test:
+    build: ./paddle-ocr-test
+    container_name: gerbang-paddle-ocr-test
+    environment:
+      OCR_NUM_THREADS: "4"
+      OMP_NUM_THREADS: "4"
+    ports:
+      - "8090:8090"
+    restart: unless-stopped

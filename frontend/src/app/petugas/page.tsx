@@ -1,0 +1,1088 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import {
+  ApiError,
+  banWarga,
+  checkinWarga,
+  clearPetugasToken,
+  getMyWarga,
+  getMyWargaDetail,
+  getPetugasMe,
+  getPetugasToken,
+  lookupWargaByQr,
+  petugasLogout,
+  tolakWarga,
+  unbanWarga,
+  verifyWargaFace,
+} from "@/lib/api";
+import { LiveFaceCamera } from "@/components/LiveFaceCamera";
+import { QrScannerPanel } from "@/components/QrScannerPanel";
+import { downloadQrPng } from "@/lib/qr";
+import type { MyWargaItem, PetugasSession, WargaDetailResponse } from "@/types/ocr";
+
+function formatTanggalIndo(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function PetugasDashboardContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialNik = (searchParams.get("nik") ?? "").trim();
+  const [token, setToken] = useState<string | null>(null);
+  const [session, setSession] = useState<PetugasSession | null>(null);
+  const [loadingAuth, setLoadingAuth] = useState(true);
+
+  const [manualCode, setManualCode] = useState("");
+  const [warga, setWarga] = useState<WargaDetailResponse | null>(null);
+  const [catatan, setCatatan] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const [showBanPopup, setShowBanPopup] = useState(false);
+  const [showBanFormModal, setShowBanFormModal] = useState(false);
+  const [banReasonInput, setBanReasonInput] = useState("");
+
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; title: string } | null>(null);
+  const [showVerifyModal, setShowVerifyModal] = useState(false);
+  const [verifyPhoto, setVerifyPhoto] = useState<string | null>(null);
+  const [verifyResult, setVerifyResult] = useState<{
+    matched: boolean;
+    similarity: number;
+    threshold: number;
+  } | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<"scan" | "my_warga">("scan");
+  const [myWargaItems, setMyWargaItems] = useState<MyWargaItem[]>([]);
+  const [myWargaSearch, setMyWargaSearch] = useState("");
+  const [myWargaFilter, setMyWargaFilter] = useState<"semua" | "didaftarkan" | "discan" | "diban">(
+    "semua"
+  );
+  const [loadingMyWarga, setLoadingMyWarga] = useState(false);
+
+  useEffect(() => {
+    const savedToken = getPetugasToken();
+    if (!savedToken) {
+      router.replace("/petugas/login");
+      return;
+    }
+    setToken(savedToken);
+    getPetugasMe(savedToken)
+      .then((me) => setSession(me))
+      .catch(() => {
+        clearPetugasToken();
+        router.replace("/petugas/login");
+      })
+      .finally(() => setLoadingAuth(false));
+  }, [router]);
+
+  useEffect(() => {
+    if (!token || !session || !initialNik) return;
+    setManualCode(initialNik);
+    void (async () => {
+      setBusy(true);
+      setErrorMsg(null);
+      try {
+        const detail = await lookupWargaByQr(token, initialNik);
+        setWarga(detail);
+        setShowBanPopup(Boolean(detail.ban_match));
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Data warga tidak ditemukan.");
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }, [token, session, initialNik]);
+
+  useEffect(() => {
+    if (!token || !session || activeTab !== "my_warga") return;
+    let cancelled = false;
+    setLoadingMyWarga(true);
+    getMyWarga(token, { search: myWargaSearch, filter: myWargaFilter })
+      .then((items) => {
+        if (!cancelled) setMyWargaItems(items);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : "Gagal memuat daftar warga saya.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMyWarga(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, session, activeTab, myWargaSearch, myWargaFilter]);
+
+  async function handleSelectMyWarga(id: string) {
+    if (!token) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      const detail = await getMyWargaDetail(token, id);
+      setWarga(detail);
+      setShowBanPopup(Boolean(detail.ban_match));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memuat detail warga.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshWarga(code: string) {
+    if (!token) return;
+    const detail = await lookupWargaByQr(token, code);
+    setWarga(detail);
+    setShowBanPopup(Boolean(detail.ban_match));
+  }
+
+  async function handleLookup(code: string) {
+    if (!token || !code.trim()) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      await refreshWarga(code.trim());
+      setCatatan("");
+      setManualCode("");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Tiket QR tidak ditemukan.");
+      setWarga(null);
+      setShowBanPopup(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAction(status: "diterima" | "ditolak", overridePassback = false) {
+    if (!token || !warga) return;
+    if (status === "diterima" && warga.ban_match) {
+      setShowBanPopup(true);
+      return;
+    }
+    if (status === "diterima" && overridePassback && !catatan.trim()) {
+      setErrorMsg("Alasan wajib diisi di kolom Catatan untuk override check-in hari yang sama.");
+      return;
+    }
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      if (status === "diterima") {
+        await checkinWarga(token, warga.id, catatan.trim() || undefined, overridePassback);
+      } else {
+        await tolakWarga(token, warga.id, catatan.trim() || undefined);
+      }
+      await refreshWarga(warga.qr_token || warga.id);
+      setCatatan("");
+      setSuccessMsg(
+        status === "diterima"
+          ? overridePassback
+            ? "Override check-in dicatat & masuk audit log."
+            : "Kunjungan berhasil dicatat (Diizinkan Masuk)."
+          : "Penolakan berhasil dicatat."
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "ALREADY_CHECKED_IN_TODAY") {
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Gagal mencatat kunjungan.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerifyFaceSubmit() {
+    if (!token || !warga || !verifyPhoto) return;
+    setVerifyBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await verifyWargaFace(token, warga.id, verifyPhoto);
+      setVerifyResult(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memverifikasi wajah.");
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  async function handleConfirmBan(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !warga) return;
+    const reason = banReasonInput.trim();
+    if (!reason) {
+      setErrorMsg("Alasan ban wajib diisi.");
+      return;
+    }
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      await banWarga(token, warga.id, reason);
+      setShowBanFormModal(false);
+      setBanReasonInput("");
+      await refreshWarga(warga.qr_token || warga.id);
+      setSuccessMsg("Warga berhasil di-ban.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mem-ban warga.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUnban(targetId: string) {
+    if (!token || !warga) return;
+    const confirmed = window.confirm(
+      "Cabut status ban untuk warga ini? Tindakan ini akan mengizinkan check-in kembali."
+    );
+    if (!confirmed) return;
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      await unbanWarga(token, targetId);
+      setShowBanPopup(false);
+      await refreshWarga(warga.qr_token || warga.id);
+      setSuccessMsg("Status ban berhasil dicabut.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mencabut ban.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    if (token) await petugasLogout(token);
+    clearPetugasToken();
+    router.replace("/petugas/login");
+  }
+
+  if (loadingAuth) {
+    return (
+      <main className="min-h-screen bg-[#F8FAFC] px-4 py-12 text-center text-base text-[#475569]">
+        Memuat dashboard petugas...
+      </main>
+    );
+  }
+
+  if (!session) return null;
+
+  const bio = warga?.biodata ?? {};
+  const banMatch = warga?.ban_match ?? null;
+  const isCheckinLocked = Boolean(banMatch);
+
+  return (
+    <main className="min-h-screen bg-[#F8FAFC] px-4 py-6 sm:px-6 sm:py-10">
+      <div className="mx-auto w-full max-w-4xl space-y-6">
+        <header className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
+                Dashboard Petugas
+              </p>
+              <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">
+                {session.nama}
+              </h1>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              {session.role === "admin" && (
+                <Link
+                  href="/admin"
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-lg bg-[#2563EB] px-4 py-2 text-base font-semibold text-white hover:bg-[#1D4ED8]"
+                >
+                  Dashboard Admin
+                </Link>
+              )}
+              <Link
+                href="/petugas/daftar"
+                className="inline-flex min-h-[48px] items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-base font-semibold text-white hover:bg-[#047857]"
+              >
+                Daftarkan Warga Baru
+              </Link>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+              >
+                Keluar
+              </button>
+            </div>
+          </div>
+
+          <nav className="mt-5 flex flex-wrap gap-2 border-t border-[#E2E8F0] pt-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab("scan")}
+              className={`min-h-[48px] rounded-lg border px-4 py-2 text-base font-semibold ${
+                activeTab === "scan"
+                  ? "border-[#2563EB] bg-[#2563EB] text-white"
+                  : "border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]"
+              }`}
+            >
+              Scan QR / Cari NIK
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("my_warga")}
+              className={`min-h-[48px] rounded-lg border px-4 py-2 text-base font-semibold ${
+                activeTab === "my_warga"
+                  ? "border-[#2563EB] bg-[#2563EB] text-white"
+                  : "border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]"
+              }`}
+            >
+              Warga Saya
+            </button>
+          </nav>
+        </header>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-5 py-4 text-base font-medium text-[#991B1B]"
+          >
+            {errorMsg}
+          </div>
+        )}
+
+        {successMsg && (
+          <div
+            role="status"
+            className="rounded-xl border border-[#6EE7B7] bg-[#ECFDF5] px-5 py-4 text-base font-medium text-[#065F46]"
+          >
+            {successMsg}
+          </div>
+        )}
+
+        {activeTab === "scan" && (
+          <section className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+            <h2 className="text-xl font-semibold text-[#0F172A]">
+              Scan QR / Cari Warga via NIK
+            </h2>
+            <p className="mt-1 text-base text-[#475569]">
+              Arahkan kamera belakang ke kode QR warga, atau cari menggunakan 16 digit NIK / kode tiket.
+            </p>
+
+            <div className="mt-4 space-y-4">
+              <QrScannerPanel onScan={(code) => void handleLookup(code)} />
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleLookup(manualCode);
+                }}
+                className="flex flex-col gap-3 border-t border-[#CBD5E1] pt-4 sm:flex-row"
+              >
+                <input
+                  type="text"
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value)}
+                  placeholder="Masukkan 16 digit NIK atau kode tiket (GW-...)"
+                  className="min-h-[48px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 font-mono text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !manualCode.trim()}
+                  className="min-h-[48px] rounded-lg border border-[#2563EB] bg-white px-5 py-2.5 text-base font-semibold text-[#2563EB] hover:bg-[#EFF6FF] disabled:border-[#CBD5E1] disabled:text-[#94A3B8]"
+                >
+                  Cari Warga
+                </button>
+              </form>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "my_warga" && (
+          <section className="space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+            <div>
+              <h2 className="text-xl font-semibold text-[#0F172A]">Warga Saya</h2>
+              <p className="mt-1 text-base text-[#475569]">
+                Daftar warga yang pernah Anda daftarkan langsung atau pernah Anda scan kunjungannya.
+              </p>
+            </div>
+
+            <input
+              type="text"
+              value={myWargaSearch}
+              onChange={(e) => setMyWargaSearch(e.target.value)}
+              placeholder="Cari Nama atau NIK..."
+              className="min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+            />
+
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  ["semua", "Semua"],
+                  ["didaftarkan", "Saya Daftarkan"],
+                  ["discan", "Pernah Saya Scan"],
+                  ["diban", "Di-ban"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setMyWargaFilter(key)}
+                  className={`min-h-[44px] rounded-lg border px-4 py-1.5 text-sm font-semibold ${
+                    myWargaFilter === key
+                      ? key === "diban"
+                        ? "border-[#DC2626] bg-[#DC2626] text-white"
+                        : "border-[#2563EB] bg-[#2563EB] text-white"
+                      : "border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {loadingMyWarga ? (
+              <p className="py-6 text-center text-base text-[#475569]">Memuat daftar...</p>
+            ) : myWargaItems.length === 0 ? (
+              <p className="py-6 text-center text-base text-[#475569]">
+                Belum ada warga yang sesuai filter ini.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {myWargaItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => void handleSelectMyWarga(item.id)}
+                    className="flex w-full flex-col gap-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 text-left hover:border-[#2563EB] hover:bg-white sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="flex items-center gap-3">
+                      {item.foto_wajah_url ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={item.foto_wajah_url}
+                          alt={item.nama}
+                          className="h-14 w-14 shrink-0 rounded-lg border border-[#CBD5E1] object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-[#CBD5E1] bg-[#E2E8F0] text-xs text-[#475569]">
+                          Foto
+                        </div>
+                      )}
+                      <div>
+                        <p className="text-lg font-bold text-[#0F172A]">{item.nama}</p>
+                        <p className="font-mono text-sm text-[#475569]">{item.nik}</p>
+                        <p className="text-xs text-[#64748B]">
+                          Terakhir: {formatTanggalIndo(item.last_action_at)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A]">
+                        {item.sumber === "keduanya"
+                          ? "Didaftarkan & Discan"
+                          : item.sumber === "didaftarkan"
+                            ? "Didaftarkan"
+                            : "Discan"}
+                      </span>
+                      {item.last_status && (
+                        <span
+                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                            item.last_status === "diterima"
+                              ? "bg-[#ECFDF5] text-[#065F46]"
+                              : "bg-[#FEF2F2] text-[#991B1B]"
+                          }`}
+                        >
+                          {item.last_status === "diterima" ? "Diizinkan" : "Ditolak"}
+                        </span>
+                      )}
+                      {item.is_banned && (
+                        <span className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white">
+                          DI-BAN
+                        </span>
+                      )}
+                      <span className="text-xs font-medium text-[#475569]">
+                        {item.total_kunjungan_oleh_saya}x kunjungan
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {warga && (
+          <section className="space-y-6 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+            {banMatch && (
+              <div className="flex flex-col gap-3 rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-base font-bold text-[#991B1B]">
+                    {banMatch.matched_by === "face"
+                      ? "WAJAH TERDETEKSI MIRIP WARGA DI-BAN"
+                      : "WARGA SEDANG DI-BAN (NIK Terdaftar)"}
+                  </p>
+                  <p className="text-sm text-[#991B1B]">
+                    Alasan: {banMatch.matched_warga.ban_reason || "-"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBanPopup(true)}
+                  className="min-h-[48px] shrink-0 rounded-lg bg-[#DC2626] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B91C1C]"
+                >
+                  Lihat Peringatan
+                </button>
+              </div>
+            )}
+
+            {warga.edited_after_ocr && warga.edited_fields.length > 0 && (
+              <div className="rounded-lg border-2 border-[#F59E0B] bg-[#FFFBEB] p-4 text-base text-[#92400E]">
+                <span className="font-bold">Data diedit manual dari OCR:</span>{" "}
+                {warga.edited_fields.join(", ")} — mohon cocokkan dengan Foto KTP asli.
+              </div>
+            )}
+
+            {warga.duplicate_face_match && (
+              <div className="flex flex-col gap-3 rounded-lg border-2 border-[#F59E0B] bg-[#FFFBEB] p-4 text-[#92400E] sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-base font-bold">
+                    Terdeteksi wajah mirip dengan warga lain: {warga.duplicate_face_match.nama}{" "}
+                    <span className="font-mono text-sm">
+                      (NIK: {warga.duplicate_face_match.nik})
+                    </span>
+                  </p>
+                  <p className="text-sm">
+                    Skor kemiripan:{" "}
+                    <span className="font-mono font-bold">
+                      {(warga.duplicate_face_match.similarity * 100).toFixed(1)}%
+                    </span>{" "}
+                    — waspadai potensi 1 orang memakai 2 KTP.
+                  </p>
+                </div>
+                {warga.duplicate_face_match.foto_wajah_url && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImg({
+                        src: warga.duplicate_face_match!.foto_wajah_url!,
+                        title: `Wajah Mirip: ${warga.duplicate_face_match!.nama}`,
+                      })
+                    }
+                    className="min-h-[44px] shrink-0 rounded-lg border border-[#F59E0B] bg-white px-3 text-sm font-semibold text-[#92400E]"
+                  >
+                    Lihat Foto
+                  </button>
+                )}
+              </div>
+            )}
+
+            {warga.checked_in_today_at && (
+              <div className="rounded-lg border-2 border-[#F59E0B] bg-[#FFFBEB] p-4 text-base font-medium text-[#92400E]">
+                Sudah check-in hari ini pukul{" "}
+                <span className="font-mono font-bold">
+                  {new Date(warga.checked_in_today_at).toLocaleTimeString("id-ID", {
+                    timeZone: "Asia/Jakarta",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}{" "}
+                  WIB
+                </span>
+                . Jika tetap ingin override, isi alasan di kolom Catatan di bawah.
+              </div>
+            )}
+
+            {verifyResult && (
+              <div
+                className={`rounded-lg border-2 p-4 text-base font-bold ${
+                  verifyResult.matched
+                    ? "border-[#059669] bg-[#ECFDF5] text-[#065F46]"
+                    : "border-[#DC2626] bg-[#FEF2F2] text-[#991B1B]"
+                }`}
+              >
+                {verifyResult.matched
+                  ? `Wajah Cocok (${(verifyResult.similarity * 100).toFixed(1)}%)`
+                  : `Wajah Berbeda! Hati-hati penggunaan QR/KTP orang lain (${(verifyResult.similarity * 100).toFixed(1)}%)`}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-5 sm:flex-row">
+              <div className="flex flex-col gap-3 sm:w-48 sm:shrink-0">
+                {warga.face_photo ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImg({ src: warga.face_photo!, title: `Foto Wajah — ${warga.nama}` })
+                    }
+                    className="group overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-left"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={warga.face_photo}
+                      alt={`Foto wajah ${warga.nama}`}
+                      className="h-44 w-full object-cover"
+                    />
+                    <span className="block bg-[#F1F5F9] px-2 py-1 text-center text-xs font-medium text-[#475569]">
+                      Klik perbesar Wajah
+                    </span>
+                  </button>
+                ) : (
+                  <div className="flex h-44 w-full items-center justify-center rounded-lg border border-[#CBD5E1] bg-[#F1F5F9] text-sm text-[#64748B]">
+                    Tidak ada foto wajah
+                  </div>
+                )}
+
+                {warga.ktp_photo && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImg({ src: warga.ktp_photo!, title: `Foto KTP — ${warga.nama}` })
+                    }
+                    className="overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-left"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={warga.ktp_photo}
+                      alt={`Foto KTP ${warga.nama}`}
+                      className="h-28 w-full object-cover"
+                    />
+                    <span className="block bg-[#F1F5F9] px-2 py-1 text-center text-xs font-medium text-[#475569]">
+                      Klik perbesar KTP
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerifyPhoto(null);
+                    setVerifyResult(null);
+                    setShowVerifyModal(true);
+                  }}
+                  className="min-h-[48px] w-full rounded-lg bg-[#2563EB] px-3 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                >
+                  Verifikasi Wajah
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-2xl font-bold text-[#0F172A]">{warga.nama}</h2>
+                    <p className="font-mono text-base font-semibold text-[#2563EB]">{warga.nik}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {warga.qr_token && (
+                      <button
+                        type="button"
+                        onClick={() => void downloadQrPng(warga.qr_token!, warga.nama)}
+                        className="min-h-[44px] rounded-lg border border-[#2563EB] bg-white px-3.5 py-1.5 text-sm font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+                      >
+                        Download QR (PNG)
+                      </button>
+                    )}
+                    {warga.is_banned && (
+                      <span className="inline-flex items-center rounded-lg bg-[#DC2626] px-3 py-1 text-sm font-bold text-white">
+                        DIBLOKIR / BAN
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 text-base sm:grid-cols-2">
+                  <InfoRow
+                    label="TTL"
+                    value={[bio.tempat_lahir, bio.tanggal_lahir].filter(Boolean).join(", ") || "-"}
+                  />
+                  <InfoRow label="Jenis Kelamin" value={bio.jenis_kelamin || "-"} />
+                  <InfoRow label="Alamat" value={bio.alamat || "-"} />
+                  <InfoRow label="RT / RW" value={bio.rt_rw || "-"} mono />
+                  <InfoRow label="Kel / Desa" value={bio.kel_desa || "-"} />
+                  <InfoRow label="Kecamatan" value={bio.kecamatan || "-"} />
+                  <InfoRow label="Agama" value={bio.agama || "-"} />
+                  <InfoRow label="Status" value={bio.status_perkawinan || "-"} />
+                  <InfoRow label="Pekerjaan" value={bio.pekerjaan || "-"} />
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-[#CBD5E1] pt-5">
+              <label htmlFor="catatan" className="block text-base font-medium text-[#0F172A]">
+                Catatan / Alasan (opsional)
+              </label>
+              <input
+                id="catatan"
+                type="text"
+                value={catatan}
+                onChange={(e) => setCatatan(e.target.value)}
+                placeholder="Contoh: Bertamu ke rumah blok A"
+                className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+              />
+
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <button
+                  type="button"
+                  disabled={busy || isCheckinLocked}
+                  onClick={() =>
+                    void handleAction("diterima", Boolean(warga.checked_in_today_at))
+                  }
+                  className={`min-h-[56px] rounded-lg px-4 py-3 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B] ${
+                    warga.checked_in_today_at && !isCheckinLocked
+                      ? "bg-[#D97706] hover:bg-[#B45309]"
+                      : "bg-[#059669] hover:bg-[#047857]"
+                  }`}
+                >
+                  {isCheckinLocked
+                    ? "Check-in Dikunci"
+                    : warga.checked_in_today_at
+                      ? "Override Check-in (Wajib Alasan)"
+                      : "Izinkan Masuk (Check-in)"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAction("ditolak")}
+                  className="min-h-[56px] rounded-lg border-2 border-[#DC2626] bg-white px-4 py-3 text-base font-semibold text-[#DC2626] hover:bg-[#FEF2F2] disabled:opacity-50"
+                >
+                  Tolak
+                </button>
+                {!warga.is_banned ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setBanReasonInput("");
+                      setShowBanFormModal(true);
+                    }}
+                    className="min-h-[56px] rounded-lg bg-[#DC2626] px-4 py-3 text-base font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+                  >
+                    Ban Warga
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleUnban(warga.id)}
+                    className="min-h-[56px] rounded-lg border-2 border-[#475569] bg-white px-4 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-50"
+                  >
+                    Cabut Ban (Unban)
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="border-t border-[#CBD5E1] pt-5">
+              <div className="flex flex-wrap items-center gap-3">
+                <h3 className="text-lg font-semibold text-[#0F172A]">
+                  Statistik & Riwayat Kunjungan
+                </h3>
+                <span className="rounded-lg border border-[#6EE7B7] bg-[#ECFDF5] px-3 py-1 text-sm font-semibold text-[#065F46]">
+                  Total Masuk: {warga.total_kunjungan}x
+                </span>
+                {warga.total_ditolak > 0 && (
+                  <span className="rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-1 text-sm font-semibold text-[#991B1B]">
+                    Ditolak: {warga.total_ditolak}x
+                  </span>
+                )}
+              </div>
+
+              {warga.riwayat_kunjungan.length === 0 ? (
+                <p className="mt-3 text-base text-[#475569]">
+                  Belum ada riwayat kunjungan sebelumnya.
+                </p>
+              ) : (
+                <ul className="mt-4 divide-y divide-[#E2E8F0] rounded-lg border border-[#CBD5E1]">
+                  {warga.riwayat_kunjungan.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <p className="text-base font-medium text-[#0F172A]">
+                          {formatTanggalIndo(item.waktu_masuk)}
+                        </p>
+                        {item.catatan && (
+                          <p className="text-sm text-[#475569]">Catatan: {item.catatan}</p>
+                        )}
+                      </div>
+                      <span
+                        className={`inline-flex w-fit rounded-lg px-3 py-1 text-sm font-semibold ${
+                          item.status === "diterima"
+                            ? "bg-[#ECFDF5] text-[#065F46]"
+                            : "bg-[#FEF2F2] text-[#991B1B]"
+                        }`}
+                      >
+                        {item.status === "diterima" ? "Diizinkan" : "Ditolak"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+
+      {/* Big Red Ban Warning Modal */}
+      {showBanPopup && warga && banMatch && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/75 p-4"
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border-4 border-[#DC2626] bg-white p-6">
+            <p className="text-sm font-bold uppercase tracking-wider text-[#DC2626]">
+              Peringatan Keamanan Gerbang
+            </p>
+            <h2 className="mt-1 text-2xl font-bold text-[#991B1B]">
+              {banMatch.matched_by === "face"
+                ? "DITOLAK — WAJAH TERDETEKSI MIRIP WARGA DI-BAN"
+                : "DITOLAK — WARGA SEDANG DI-BAN (NIK Terdaftar)"}
+            </h2>
+
+            {banMatch.similarity !== null && (
+              <p className="mt-2 inline-block rounded-lg bg-[#FEF2F2] px-3 py-1 font-mono text-base font-bold text-[#991B1B]">
+                Skor Kemiripan Wajah: {(banMatch.similarity * 100).toFixed(1)}%
+              </p>
+            )}
+
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3">
+                <p className="mb-2 text-sm font-semibold text-[#475569]">Foto Saat Ini</p>
+                {warga.face_photo ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={warga.face_photo}
+                    alt="Foto wajah baru"
+                    className="h-48 w-full rounded object-cover"
+                  />
+                ) : (
+                  <div className="flex h-48 items-center justify-center text-sm text-[#64748B]">
+                    Tidak ada foto
+                  </div>
+                )}
+                <p className="mt-2 text-base font-bold text-[#0F172A]">{warga.nama}</p>
+                <p className="font-mono text-sm text-[#475569]">{warga.nik}</p>
+              </div>
+
+              <div className="rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] p-3">
+                <p className="mb-2 text-sm font-semibold text-[#991B1B]">Foto Warga Asli Di-ban</p>
+                {banMatch.matched_warga.face_photo ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={banMatch.matched_warga.face_photo}
+                    alt="Foto warga di-ban"
+                    className="h-48 w-full rounded object-cover"
+                  />
+                ) : (
+                  <div className="flex h-48 items-center justify-center text-sm text-[#991B1B]">
+                    Tidak ada foto
+                  </div>
+                )}
+                <p className="mt-2 text-base font-bold text-[#991B1B]">
+                  {banMatch.matched_warga.nama}
+                </p>
+                <p className="font-mono text-sm text-[#991B1B]">{banMatch.matched_warga.nik}</p>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] p-4">
+              <p className="text-sm font-semibold text-[#991B1B]">Alasan Ban:</p>
+              <p className="mt-1 text-base font-bold text-[#7F1D1D]">
+                {banMatch.matched_warga.ban_reason || "-"}
+              </p>
+            </div>
+
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-between">
+              <button
+                type="button"
+                onClick={() => void handleUnban(banMatch.matched_warga.id)}
+                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+              >
+                Cabut Ban (Unban)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBanPopup(false)}
+                className="min-h-[48px] rounded-lg bg-[#DC2626] px-6 py-2.5 text-base font-semibold text-white hover:bg-[#B91C1C]"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox Fullscreen Preview Modal */}
+      {lightboxImg && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxImg(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/90 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl space-y-3 rounded-xl bg-white p-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-base font-bold text-[#0F172A]">{lightboxImg.title}</p>
+              <button
+                type="button"
+                onClick={() => setLightboxImg(null)}
+                className="min-h-[44px] rounded-lg border border-[#CBD5E1] px-4 text-sm font-semibold text-[#0F172A]"
+              >
+                Tutup
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxImg.src}
+              alt={lightboxImg.title}
+              className="max-h-[75vh] w-full rounded-lg object-contain"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Verifikasi Wajah Modal (Rear Camera) */}
+      {showVerifyModal && warga && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/70 p-4"
+        >
+          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl border border-[#CBD5E1] bg-white p-6">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xl font-bold text-[#0F172A]">Verifikasi Wajah Langsung</h2>
+              <button
+                type="button"
+                onClick={() => setShowVerifyModal(false)}
+                className="min-h-[40px] rounded-lg border border-[#CBD5E1] px-3 text-sm font-semibold text-[#0F172A]"
+              >
+                Tutup
+              </button>
+            </div>
+
+            <LiveFaceCamera
+              label="Foto Wajah di Depan Petugas"
+              value={verifyPhoto}
+              onChange={(url) => {
+                setVerifyPhoto(url);
+                setVerifyResult(null);
+              }}
+              defaultFacing="environment"
+              requireLiveness={false}
+            />
+
+            {verifyResult && (
+              <div
+                className={`rounded-lg border-2 p-4 text-base font-bold ${
+                  verifyResult.matched
+                    ? "border-[#059669] bg-[#ECFDF5] text-[#065F46]"
+                    : "border-[#DC2626] bg-[#FEF2F2] text-[#991B1B]"
+                }`}
+              >
+                {verifyResult.matched
+                  ? `Wajah Cocok (${(verifyResult.similarity * 100).toFixed(1)}%)`
+                  : `Wajah Berbeda! Hati-hati penggunaan QR/KTP orang lain (${(verifyResult.similarity * 100).toFixed(1)}%)`}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={!verifyPhoto || verifyBusy}
+              onClick={() => void handleVerifyFaceSubmit()}
+              className="min-h-[52px] w-full rounded-lg bg-[#059669] px-5 py-3 text-base font-semibold text-white hover:bg-[#047857] disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+            >
+              {verifyBusy ? "Membandingkan Wajah..." : "Cocokkan Wajah Sekarang"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Ban Reason Form Modal */}
+      {showBanFormModal && warga && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4"
+        >
+          <form
+            onSubmit={handleConfirmBan}
+            className="w-full max-w-md rounded-xl border border-[#CBD5E1] bg-white p-6"
+          >
+            <h2 className="text-xl font-bold text-[#0F172A]">Ban Warga</h2>
+            <p className="mt-1 text-base text-[#475569]">
+              Warga: <span className="font-semibold text-[#0F172A]">{warga.nama}</span>
+            </p>
+            <div className="mt-4">
+              <label htmlFor="ban-reason" className="block text-base font-medium text-[#0F172A]">
+                Alasan Ban <span className="text-[#DC2626]">*</span>
+              </label>
+              <textarea
+                id="ban-reason"
+                required
+                rows={3}
+                value={banReasonInput}
+                onChange={(e) => setBanReasonInput(e.target.value)}
+                placeholder="Contoh: Rusuh / membuat keributan"
+                className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#0F172A] focus:border-[#DC2626] focus:outline-none"
+              />
+            </div>
+            <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setShowBanFormModal(false)}
+                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="min-h-[48px] rounded-lg bg-[#DC2626] px-5 py-2.5 text-base font-semibold text-white hover:bg-[#B91C1C]"
+              >
+                Konfirmasi Ban
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </main>
+  );
+}
+
+function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div>
+      <span className="text-sm text-[#64748B]">{label}: </span>
+      <span className={`font-medium text-[#0F172A] ${mono ? "font-mono" : ""}`}>{value}</span>
+    </div>
+  );
+}
+
+export default function PetugasDashboardPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="min-h-screen bg-[#F8FAFC] px-4 py-12 text-center text-base text-[#475569]">
+          Memuat dashboard petugas...
+        </main>
+      }
+    >
+      <PetugasDashboardContent />
+    </Suspense>
+  );
+}
