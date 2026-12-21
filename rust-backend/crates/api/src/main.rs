@@ -9,7 +9,7 @@ use std::{
 };
 
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -57,6 +57,16 @@ pub(crate) struct AppState {
     face_embedder: Option<Arc<FaceEmbedder>>,
     registry: Arc<Registry>,
     http_requests: IntCounterVec,
+    tx_events: tokio::sync::broadcast::Sender<String>,
+}
+
+pub(crate) fn emit_event(state: &AppState, event_type: &str) {
+    let payload = serde_json::json!({
+        "type": event_type,
+        "ts": Utc::now().to_rfc3339(),
+    })
+    .to_string();
+    let _ = state.tx_events.send(payload);
 }
 
 #[derive(Serialize)]
@@ -583,6 +593,8 @@ async fn insert_resident_inner(
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal simpan data")
     })?;
 
+    emit_event(state, "warga_registered");
+
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -735,6 +747,7 @@ struct KunjunganItem {
     waktu_masuk: DateTime<Utc>,
     status: String,
     catatan: Option<String>,
+    nomor_undian: Option<String>,
     petugas_nama: Option<String>,
 }
 
@@ -958,22 +971,8 @@ async fn lookup_warga_inner(
         }
     }
 
-    // Anti-passback: check if resident already checked in today (Asia/Jakarta)
-    let checked_in_today_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT waktu_masuk FROM kunjungan \
-         WHERE warga_id = $1 \
-           AND status = 'diterima' \
-           AND (waktu_masuk AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date \
-         ORDER BY waktu_masuk DESC LIMIT 1",
-    )
-    .bind(warga_id)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
-
     let visit_rows = sqlx::query(
-        "SELECT k.id, k.waktu_masuk, k.status, k.catatan, p.nama AS petugas_nama \
+        "SELECT k.id, k.waktu_masuk, k.status, k.catatan, k.nomor_undian, p.nama AS petugas_nama \
          FROM kunjungan k \
          LEFT JOIN petugas p ON p.id = k.petugas_id \
          WHERE k.warga_id = $1 \
@@ -1004,6 +1003,7 @@ async fn lookup_warga_inner(
                 waktu_masuk: r.get("waktu_masuk"),
                 status,
                 catatan: r.get("catatan"),
+                nomor_undian: r.get("nomor_undian"),
                 petugas_nama: r.get("petugas_nama"),
             }
         })
@@ -1025,7 +1025,7 @@ async fn lookup_warga_inner(
         "banned_at": banned_at,
         "ban_match": ban_match,
         "duplicate_face_match": duplicate_face_match,
-        "checked_in_today_at": checked_in_today_at,
+        "checked_in_today_at": serde_json::Value::Null,
         "created_at": created_at,
         "total_kunjungan": total_kunjungan,
         "total_ditolak": total_ditolak,
@@ -1048,6 +1048,8 @@ struct CreateKunjunganReq {
     status: String,
     #[serde(default)]
     catatan: Option<String>,
+    #[serde(default)]
+    nomor_undian: Option<String>,
 }
 
 async fn record_visit_inner(
@@ -1056,6 +1058,7 @@ async fn record_visit_inner(
     warga_id: Uuid,
     status: &str,
     catatan: Option<String>,
+    nomor_undian: Option<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let status = status.trim().to_lowercase();
     if status != "diterima" && status != "ditolak" {
@@ -1069,11 +1072,19 @@ async fn record_visit_inner(
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
 
+    let nomor_undian = if status == "diterima" {
+        nomor_undian
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+    } else {
+        None
+    };
+
     let id = Uuid::new_v4();
     let now = Utc::now();
     sqlx::query(
-        "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan, nomor_undian) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id)
     .bind(warga_id)
@@ -1081,12 +1092,27 @@ async fn record_visit_inner(
     .bind(now)
     .bind(&status)
     .bind(&catatan)
+    .bind(&nomor_undian)
     .execute(&state.db)
     .await
     .map_err(|e| {
+        if let sqlx::Error::Database(db_err) = &e {
+            if db_err.code().as_deref() == Some("23505") {
+                return api_error_coded(
+                    StatusCode::CONFLICT,
+                    "DUPLICATE_NOMOR_UNDIAN",
+                    "Nomor undian sudah digunakan oleh warga lain",
+                );
+            }
+        }
         error!("insert kunjungan db error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencatat kunjungan")
     })?;
+
+    emit_event(
+        state,
+        if status == "diterima" { "checkin" } else { "tolak" },
+    );
 
     Ok((
         StatusCode::CREATED,
@@ -1095,6 +1121,7 @@ async fn record_visit_inner(
             "warga_id": warga_id,
             "status": status,
             "catatan": catatan,
+            "nomor_undian": nomor_undian,
             "waktu_masuk": now,
             "petugas_nama": session.nama,
         })),
@@ -1107,7 +1134,15 @@ async fn petugas_create_kunjungan(
     Json(body): Json<CreateKunjunganReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, session) = require_petugas(&state, &headers).await?;
-    record_visit_inner(&state, &session, body.warga_id, &body.status, body.catatan).await
+    record_visit_inner(
+        &state,
+        &session,
+        body.warga_id,
+        &body.status,
+        body.catatan,
+        body.nomor_undian,
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -1121,7 +1156,7 @@ struct CheckinReq {
     #[serde(default)]
     catatan: Option<String>,
     #[serde(default)]
-    override_passback: bool,
+    nomor_undian: Option<String>,
 }
 
 async fn petugas_checkin_warga(
@@ -1131,62 +1166,39 @@ async fn petugas_checkin_warga(
     body: Option<Json<CheckinReq>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, session) = require_petugas(&state, &headers).await?;
-    let (note, is_override) = match body {
-        Some(Json(b)) => (b.catatan, b.override_passback),
-        None => (None, false),
+    let (note, nomor_undian) = match body {
+        Some(Json(b)) => (b.catatan, b.nomor_undian),
+        None => (None, None),
     };
 
-    // Anti-passback: max 1x check-in per day (Asia/Jakarta) unless explicit override with reason
-    let last_today: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT waktu_masuk FROM kunjungan \
-         WHERE warga_id = $1 \
-           AND status = 'diterima' \
-           AND (waktu_masuk AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date \
-         ORDER BY waktu_masuk DESC LIMIT 1",
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
-
-    if let Some(last_at) = last_today {
-        if !is_override {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(ErrorBody {
-                    detail: "Warga ini sudah check-in hari ini.".to_string(),
-                    code: Some("ALREADY_CHECKED_IN_TODAY".to_string()),
-                    message: Some(format!(
-                        "Warga ini sudah check-in hari ini ({}). Isi alasan jika tetap ingin override.",
-                        last_at.to_rfc3339()
-                    )),
-                    matched_by: None,
-                    similarity: None,
-                    ban_reason: None,
-                    banned_at: None,
-                }),
-            ));
-        }
-        let reason_trimmed = note.as_deref().map(|s| s.trim()).unwrap_or("");
-        if reason_trimmed.is_empty() {
-            return Err(api_error(
-                StatusCode::BAD_REQUEST,
-                "Alasan wajib diisi untuk override check-in hari yang sama",
-            ));
-        }
-        write_audit_log(
-            &state.db,
-            &session,
-            "OVERRIDE_CHECKIN",
-            "warga",
-            &id.to_string(),
-            Some(format!("Override anti-passback: {reason_trimmed}")),
-        )
-        .await;
+    // Block only if resident is banned (daily anti-passback removed)
+    let ban_row = sqlx::query("SELECT is_banned, ban_reason FROM residents WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| {
+            error!("checkin ban check db error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa status warga")
+        })?;
+    let ban_row = ban_row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"))?;
+    let is_banned: bool = ban_row.get("is_banned");
+    if is_banned {
+        let ban_reason: Option<String> = ban_row.get("ban_reason");
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                detail: "Warga ini sedang di-ban dan tidak diizinkan check-in.".to_string(),
+                code: Some("WARGA_BANNED".to_string()),
+                message: Some("Warga ini sedang di-ban dan tidak diizinkan check-in.".to_string()),
+                matched_by: Some("nik".to_string()),
+                similarity: None,
+                ban_reason,
+                banned_at: None,
+            }),
+        ));
     }
 
-    record_visit_inner(&state, &session, id, "diterima", note).await
+    record_visit_inner(&state, &session, id, "diterima", note, nomor_undian).await
 }
 
 #[derive(Deserialize)]
@@ -1249,7 +1261,7 @@ async fn petugas_tolak_warga(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, session) = require_petugas(&state, &headers).await?;
     let note = body.and_then(|Json(b)| b.catatan);
-    record_visit_inner(&state, &session, id, "ditolak", note).await
+    record_visit_inner(&state, &session, id, "ditolak", note, None).await
 }
 
 #[derive(Deserialize)]
@@ -1301,6 +1313,8 @@ async fn petugas_ban_warga(
     )
     .await;
 
+    emit_event(&state, "warga_banned");
+
     Ok(Json(serde_json::json!({
         "ok": true,
         "id": id,
@@ -1342,11 +1356,103 @@ async fn petugas_unban_warga(
     )
     .await;
 
+    emit_event(&state, "warga_unbanned");
+
     Ok(Json(serde_json::json!({
         "ok": true,
         "id": id,
         "is_banned": false,
     })))
+}
+
+#[derive(Deserialize, Default)]
+struct EventsQuery {
+    #[serde(default)]
+    token: Option<String>,
+}
+
+fn extract_token_from_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed.strip_prefix("gw_petugas_token=") {
+            let t = val.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn stream_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<EventsQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let auth_token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| query.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
+        .or_else(|| extract_token_from_cookie(&headers))
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Silakan login petugas terlebih dahulu"))?;
+
+    let mut conn = state
+        .redis
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Redis tidak tersedia"))?;
+    let raw: Option<String> = conn
+        .get(format!("petugas:sess:{auth_token}"))
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal membaca sesi"))?;
+    let raw = raw.ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Sesi habis, silakan login ulang"))?;
+    let _: PetugasSession = serde_json::from_str(&raw)
+        .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Sesi tidak valid"))?;
+
+    let rx = state.tx_events.subscribe();
+    let initial = serde_json::json!({
+        "type": "connected",
+        "ts": Utc::now().to_rfc3339(),
+    })
+    .to_string();
+
+    let stream = futures::stream::unfold((rx, Some(initial)), |(mut rx, first)| async move {
+        if let Some(data) = first {
+            return Some((Ok::<Event, Infallible>(Event::default().data(data)), (rx, None)));
+        }
+        loop {
+            match rx.recv().await {
+                Ok(msg) => {
+                    return Some((Ok::<Event, Infallible>(Event::default().data(msg)), (rx, None)));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let sync_msg = serde_json::json!({
+                        "type": "resync",
+                        "ts": Utc::now().to_rfc3339(),
+                    })
+                    .to_string();
+                    return Some((Ok::<Event, Infallible>(Event::default().data(sync_msg)), (rx, None)));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    );
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp_headers.insert("X-Accel-Buffering", HeaderValue::from_static("no"));
+
+    Ok((resp_headers, sse))
 }
 
 async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Result<()> {
@@ -1455,6 +1561,32 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
 
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_kunjungan_warga_id ON kunjungan (warga_id, waktu_masuk DESC)",
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query("ALTER TABLE kunjungan ADD COLUMN IF NOT EXISTS nomor_undian TEXT")
+        .execute(db)
+        .await?;
+
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_kunjungan_nomor_undian_unique \
+         ON kunjungan (nomor_undian) \
+         WHERE nomor_undian IS NOT NULL AND nomor_undian <> ''",
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS undian_pemenang ( \
+           id UUID PRIMARY KEY, \
+           kunjungan_id UUID NOT NULL UNIQUE REFERENCES kunjungan(id) ON DELETE CASCADE, \
+           warga_id UUID NOT NULL REFERENCES residents(id) ON DELETE CASCADE, \
+           nomor_undian TEXT NOT NULL, \
+           hadiah TEXT, \
+           drawn_by TEXT NOT NULL, \
+           drawn_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+         )",
     )
     .execute(db)
     .await?;
@@ -1600,6 +1732,8 @@ async fn main() -> anyhow::Result<()> {
     )?;
     registry.register(Box::new(http_requests.clone()))?;
 
+    let (tx_events, _) = tokio::sync::broadcast::channel::<String>(256);
+
     let state = AppState {
         db,
         redis,
@@ -1612,12 +1746,14 @@ async fn main() -> anyhow::Result<()> {
         face_embedder,
         registry,
         http_requests,
+        tx_events,
     };
 
     let cors = CorsLayer::new()
         .allow_origin(cors_origin.parse::<HeaderValue>()?)
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+        .allow_credentials(true);
 
     let app = Router::new()
         .route("/api/v1/ocr/jobs", post(create_ocr_job))
@@ -1641,7 +1777,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/warga/:id/ban", post(petugas_ban_warga))
         .route("/api/v1/petugas/warga/:id/unban", post(petugas_unban_warga))
         .route("/api/v1/petugas/kunjungan", post(petugas_create_kunjungan))
+        .route("/api/v1/events/stream", get(stream_events))
         .route("/api/v1/admin/stats", get(admin::admin_stats))
+        .route("/api/v1/admin/undian", get(admin::admin_undian_list))
+        .route("/api/v1/admin/undian/draw", post(admin::admin_undian_draw))
+        .route("/api/v1/admin/undian/winners/:id", delete(admin::admin_undian_delete_winner))
+        .route("/api/v1/admin/undian/reset", post(admin::admin_undian_reset))
         .route("/api/v1/admin/audit-logs", get(admin::admin_list_audit_logs))
         .route("/api/v1/admin/petugas", get(admin::admin_list_petugas).post(admin::admin_create_petugas))
         .route("/api/v1/admin/petugas/:id", put(admin::admin_update_petugas).delete(admin::admin_delete_petugas))

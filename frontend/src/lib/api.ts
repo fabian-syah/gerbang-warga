@@ -7,7 +7,7 @@ import type {
   WargaDetailResponse,
 } from "@/types/ocr";
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost").replace(/\/+$/, "");
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost").replace(/\/+$/, "");
 const TOKEN_KEY = "gw_petugas_token";
 
 export function getPetugasToken(): string | null {
@@ -205,7 +205,7 @@ export async function checkinWarga(
   token: string,
   wargaId: string,
   catatan?: string,
-  overridePassback?: boolean
+  nomorUndian?: string
 ): Promise<void> {
   try {
     const res = await fetch(
@@ -218,7 +218,7 @@ export async function checkinWarga(
         },
         body: JSON.stringify({
           catatan: catatan || null,
-          override_passback: Boolean(overridePassback),
+          nomor_undian: nomorUndian?.trim() || null,
         }),
       }
     );
@@ -589,6 +589,68 @@ export async function getMyWargaDetail(
     );
     if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as WargaDetailResponse;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminGetUndian(
+  token: string
+): Promise<import("@/types/ocr").AdminUndianResponse> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/undian`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as import("@/types/ocr").AdminUndianResponse;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminDrawUndian(
+  token: string,
+  hadiah?: string
+): Promise<import("@/types/ocr").UndianPemenangItem> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/undian/draw`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ hadiah: hadiah?.trim() || null }),
+    });
+    if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as import("@/types/ocr").UndianPemenangItem;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminDeleteUndianWinner(token: string, id: string): Promise<void> {
+  try {
+    const res = await fetch(
+      `${API_BASE_URL}/api/v1/admin/undian/winners/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (!res.ok) throw await parseApiError(res);
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminResetUndian(token: string): Promise<{ ok: boolean; deleted: number }> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/undian/reset`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as { ok: boolean; deleted: number };
   } catch (err) {
     handleNetworkError(err);
   }

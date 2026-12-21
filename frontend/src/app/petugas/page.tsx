@@ -2,9 +2,8 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   banWarga,
   checkinWarga,
   clearPetugasToken,
@@ -18,6 +17,7 @@ import {
   unbanWarga,
   verifyWargaFace,
 } from "@/lib/api";
+import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { LiveFaceCamera } from "@/components/LiveFaceCamera";
 import { QrScannerPanel } from "@/components/QrScannerPanel";
 import { downloadQrPng } from "@/lib/qr";
@@ -47,6 +47,7 @@ function PetugasDashboardContent() {
   const [manualCode, setManualCode] = useState("");
   const [warga, setWarga] = useState<WargaDetailResponse | null>(null);
   const [catatan, setCatatan] = useState("");
+  const [nomorUndian, setNomorUndian] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -128,6 +129,22 @@ function PetugasDashboardContent() {
     };
   }, [token, session, activeTab, myWargaSearch, myWargaFilter]);
 
+  const handleRealtimeEvent = useCallback(() => {
+    if (!token || !session) return;
+    if (activeTab === "my_warga") {
+      getMyWarga(token, { search: myWargaSearch, filter: myWargaFilter })
+        .then((items) => setMyWargaItems(items))
+        .catch(() => {});
+    }
+    if (warga) {
+      lookupWargaByQr(token, warga.qr_token || warga.id)
+        .then((detail) => setWarga(detail))
+        .catch(() => {});
+    }
+  }, [token, session, activeTab, myWargaSearch, myWargaFilter, warga]);
+
+  const { isLive } = useRealtimeEvents(token && session ? token : null, handleRealtimeEvent);
+
   async function handleSelectMyWarga(id: string) {
     if (!token) return;
     setErrorMsg(null);
@@ -159,6 +176,7 @@ function PetugasDashboardContent() {
     try {
       await refreshWarga(code.trim());
       setCatatan("");
+      setNomorUndian("");
       setManualCode("");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Tiket QR tidak ditemukan.");
@@ -169,14 +187,10 @@ function PetugasDashboardContent() {
     }
   }
 
-  async function handleAction(status: "diterima" | "ditolak", overridePassback = false) {
+  async function handleAction(status: "diterima" | "ditolak") {
     if (!token || !warga) return;
     if (status === "diterima" && warga.ban_match) {
       setShowBanPopup(true);
-      return;
-    }
-    if (status === "diterima" && overridePassback && !catatan.trim()) {
-      setErrorMsg("Alasan wajib diisi di kolom Catatan untuk override check-in hari yang sama.");
       return;
     }
     setErrorMsg(null);
@@ -184,25 +198,25 @@ function PetugasDashboardContent() {
     setBusy(true);
     try {
       if (status === "diterima") {
-        await checkinWarga(token, warga.id, catatan.trim() || undefined, overridePassback);
+        await checkinWarga(
+          token,
+          warga.id,
+          catatan.trim() || undefined,
+          nomorUndian.trim() || undefined
+        );
       } else {
         await tolakWarga(token, warga.id, catatan.trim() || undefined);
       }
       await refreshWarga(warga.qr_token || warga.id);
       setCatatan("");
+      setNomorUndian("");
       setSuccessMsg(
         status === "diterima"
-          ? overridePassback
-            ? "Override check-in dicatat & masuk audit log."
-            : "Kunjungan berhasil dicatat (Diizinkan Masuk)."
+          ? "Kunjungan berhasil dicatat (Diizinkan Masuk)."
           : "Penolakan berhasil dicatat."
       );
     } catch (err) {
-      if (err instanceof ApiError && err.code === "ALREADY_CHECKED_IN_TODAY") {
-        setErrorMsg(err.message);
-      } else {
-        setErrorMsg(err instanceof Error ? err.message : "Gagal mencatat kunjungan.");
-      }
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mencatat kunjungan.");
     } finally {
       setBusy(false);
     }
@@ -294,9 +308,23 @@ function PetugasDashboardContent() {
         <header className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
-                Dashboard Petugas
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
+                  Dashboard Petugas
+                </p>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                    isLive
+                      ? "border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46]"
+                      : "border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B]"
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${isLive ? "bg-[#059669]" : "bg-[#94A3B8]"}`}
+                  />
+                  {isLive ? "Live" : "Offline"}
+                </span>
+              </div>
               <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">
                 {session.nama}
               </h1>
@@ -588,21 +616,6 @@ function PetugasDashboardContent() {
               </div>
             )}
 
-            {warga.checked_in_today_at && (
-              <div className="rounded-lg border-2 border-[#F59E0B] bg-[#FFFBEB] p-4 text-base font-medium text-[#92400E]">
-                Sudah check-in hari ini pukul{" "}
-                <span className="font-mono font-bold">
-                  {new Date(warga.checked_in_today_at).toLocaleTimeString("id-ID", {
-                    timeZone: "Asia/Jakarta",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}{" "}
-                  WIB
-                </span>
-                . Jika tetap ingin override, isi alasan di kolom Catatan di bawah.
-              </div>
-            )}
-
             {verifyResult && (
               <div
                 className={`rounded-lg border-2 p-4 text-base font-bold ${
@@ -730,24 +743,38 @@ function PetugasDashboardContent() {
                 className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
               />
 
+              <label
+                htmlFor="nomor_undian"
+                className="mt-4 block text-base font-medium text-[#0F172A]"
+              >
+                Nomor Undian (opsional)
+              </label>
+              <input
+                id="nomor_undian"
+                type="text"
+                value={nomorUndian}
+                onChange={(e) => setNomorUndian(e.target.value)}
+                placeholder="Contoh: 001 atau A-125"
+                className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 font-mono text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+              />
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="mt-3 rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] px-4 py-3 text-base font-medium text-[#991B1B]"
+                >
+                  {errorMsg}
+                </div>
+              )}
+
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <button
                   type="button"
                   disabled={busy || isCheckinLocked}
-                  onClick={() =>
-                    void handleAction("diterima", Boolean(warga.checked_in_today_at))
-                  }
-                  className={`min-h-[56px] rounded-lg px-4 py-3 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B] ${
-                    warga.checked_in_today_at && !isCheckinLocked
-                      ? "bg-[#D97706] hover:bg-[#B45309]"
-                      : "bg-[#059669] hover:bg-[#047857]"
-                  }`}
+                  onClick={() => void handleAction("diterima")}
+                  className="min-h-[56px] rounded-lg bg-[#059669] px-4 py-3 text-base font-semibold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
                 >
-                  {isCheckinLocked
-                    ? "Check-in Dikunci"
-                    : warga.checked_in_today_at
-                      ? "Override Check-in (Wajib Alasan)"
-                      : "Izinkan Masuk (Check-in)"}
+                  {isCheckinLocked ? "Check-in Dikunci" : "Izinkan Masuk (Check-in)"}
                 </button>
                 <button
                   type="button"
@@ -812,6 +839,11 @@ function PetugasDashboardContent() {
                         <p className="text-base font-medium text-[#0F172A]">
                           {formatTanggalIndo(item.waktu_masuk)}
                         </p>
+                        {item.nomor_undian && (
+                          <p className="font-mono text-sm font-semibold text-[#1D4ED8]">
+                            No. Undian: {item.nomor_undian}
+                          </p>
+                        )}
                         {item.catatan && (
                           <p className="text-sm text-[#475569]">Catatan: {item.catatan}</p>
                         )}

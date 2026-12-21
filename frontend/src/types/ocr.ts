@@ -132,6 +132,7 @@ export interface KunjunganRecord {
   waktu_masuk: string;
   status: "diterima" | "ditolak";
   catatan: string | null;
+  nomor_undian?: string | null;
   petugas_nama: string | null;
 }
 
@@ -188,4 +189,36 @@ export interface WargaDetailResponse {
   total_kunjungan: number;
   total_ditolak: number;
   riwayat_kunjungan: KunjunganRecord[];
+}
+
+export interface UndianPesertaItem {
+  kunjungan_id: string;
+  warga_id: string;
+  nama: string;
+  nik: string;
+  nomor_undian: string;
+  waktu_masuk: string;
+  is_banned: boolean;
+  sudah_menang: boolean;
+  hadiah: string | null;
+}
+
+export interface UndianPemenangItem {
+  id: string;
+  kunjungan_id: string;
+  warga_id: string;
+  nama: string;
+  nik: string;
+  nomor_undian: string;
+  hadiah: string | null;
+  drawn_by: string;
+  drawn_at: string;
+}
+
+export interface AdminUndianResponse {
+  total_peserta: number;
+  sudah_menang: number;
+  sisa_peserta: number;
+  peserta: UndianPesertaItem[];
+  pemenang: UndianPemenangItem[];
 }

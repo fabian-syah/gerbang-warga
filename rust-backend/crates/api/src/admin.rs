@@ -14,7 +14,7 @@ use sqlx::Row;
 use tracing::error;
 use uuid::Uuid;
 
-use crate::{api_error, api_error_coded, lookup_warga_inner, require_admin, require_petugas, to_hex, write_audit_log, AppState, ErrorBody};
+use crate::{api_error, api_error_coded, emit_event, lookup_warga_inner, require_admin, require_petugas, to_hex, write_audit_log, AppState, ErrorBody};
 
 pub(crate) fn mask_name(name: &str) -> String {
     name.split_whitespace()
@@ -507,6 +507,7 @@ pub(crate) async fn admin_update_warga(
         Some(format!("Edit biodata warga {nama}")),
     )
     .await;
+    emit_event(&state, "warga_updated");
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -538,6 +539,7 @@ pub(crate) async fn admin_delete_warga(
         Some("Hapus permanen data warga".to_string()),
     )
     .await;
+    emit_event(&state, "warga_deleted");
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -804,6 +806,7 @@ pub(crate) async fn admin_ban_warga(
         Some(format!("Alasan: {reason}")),
     )
     .await;
+    emit_event(&state, "warga_banned");
     Ok(Json(serde_json::json!({ "ok": true, "id": id, "is_banned": true })))
 }
 
@@ -835,6 +838,7 @@ pub(crate) async fn admin_unban_warga(
         Some("Cabut ban oleh admin".to_string()),
     )
     .await;
+    emit_event(&state, "warga_unbanned");
     Ok(Json(serde_json::json!({ "ok": true, "id": id, "is_banned": false })))
 }
 
@@ -992,4 +996,280 @@ pub(crate) async fn petugas_my_warga_detail(
     }
 
     lookup_warga_inner(&state, &id.to_string()).await
+}
+
+// --- Admin: Undian ---
+
+#[derive(Deserialize, Default)]
+pub(crate) struct DrawUndianReq {
+    #[serde(default)]
+    hadiah: Option<String>,
+}
+
+pub(crate) async fn admin_undian_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT k.id AS kunjungan_id, k.warga_id, k.nomor_undian, k.waktu_masuk, \
+                r.nama_enc, r.nik_enc, r.is_banned, \
+                u.id AS winner_id, u.hadiah, u.drawn_by, u.drawn_at \
+         FROM kunjungan k \
+         JOIN residents r ON r.id = k.warga_id \
+         LEFT JOIN undian_pemenang u ON u.kunjungan_id = k.id \
+         WHERE k.nomor_undian IS NOT NULL AND k.nomor_undian <> '' AND k.status = 'diterima' \
+         ORDER BY k.waktu_masuk DESC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin undian list db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat data undian")
+    })?;
+
+    let mut peserta = Vec::new();
+    let mut pemenang = Vec::new();
+    let mut total_peserta: i64 = 0;
+    let mut sudah_menang: i64 = 0;
+    let mut sisa_peserta: i64 = 0;
+
+    for r in rows {
+        let kunjungan_id: Uuid = r.get("kunjungan_id");
+        let warga_id: Uuid = r.get("warga_id");
+        let nomor_undian: String = r.get("nomor_undian");
+        let waktu_masuk: DateTime<Utc> = r.get("waktu_masuk");
+        let is_banned: bool = r.get("is_banned");
+        let nama_enc: Vec<u8> = r.get("nama_enc");
+        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+
+        let winner_id: Option<Uuid> = r.get("winner_id");
+        let hadiah: Option<String> = r.get("hadiah");
+        let drawn_by: Option<String> = r.get("drawn_by");
+        let drawn_at: Option<DateTime<Utc>> = r.get("drawn_at");
+        let is_winner = winner_id.is_some();
+
+        total_peserta += 1;
+        if is_winner {
+            sudah_menang += 1;
+        } else if !is_banned {
+            sisa_peserta += 1;
+        }
+
+        peserta.push(serde_json::json!({
+            "kunjungan_id": kunjungan_id,
+            "warga_id": warga_id,
+            "nama": nama,
+            "nik": nik,
+            "nomor_undian": nomor_undian,
+            "waktu_masuk": waktu_masuk,
+            "is_banned": is_banned,
+            "sudah_menang": is_winner,
+            "hadiah": hadiah,
+        }));
+
+        if let Some(wid) = winner_id {
+            pemenang.push(serde_json::json!({
+                "id": wid,
+                "kunjungan_id": kunjungan_id,
+                "warga_id": warga_id,
+                "nama": nama,
+                "nik": nik,
+                "nomor_undian": nomor_undian,
+                "hadiah": hadiah,
+                "drawn_by": drawn_by,
+                "drawn_at": drawn_at,
+            }));
+        }
+    }
+
+    pemenang.sort_by(|a, b| {
+        let da = a["drawn_at"].as_str().unwrap_or("");
+        let db = b["drawn_at"].as_str().unwrap_or("");
+        db.cmp(da)
+    });
+
+    Ok(Json(serde_json::json!({
+        "total_peserta": total_peserta,
+        "sudah_menang": sudah_menang,
+        "sisa_peserta": sisa_peserta,
+        "peserta": peserta,
+        "pemenang": pemenang,
+    })))
+}
+
+pub(crate) async fn admin_undian_draw(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<DrawUndianReq>>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+    let hadiah = body
+        .and_then(|Json(b)| b.hadiah)
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty());
+
+    let row = sqlx::query(
+        "SELECT k.id AS kunjungan_id, k.warga_id, k.nomor_undian, r.nama_enc, r.nik_enc \
+         FROM kunjungan k \
+         JOIN residents r ON r.id = k.warga_id \
+         WHERE k.nomor_undian IS NOT NULL AND k.nomor_undian <> '' \
+           AND k.status = 'diterima' \
+           AND r.is_banned = FALSE \
+           AND NOT EXISTS (SELECT 1 FROM undian_pemenang u WHERE u.kunjungan_id = k.id) \
+         ORDER BY random() \
+         LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin undian draw query error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mengocok undian")
+    })?;
+
+    let row = row.ok_or_else(|| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Tidak ada peserta undian yang tersisa untuk dikocok",
+        )
+    })?;
+
+    let winner_id = Uuid::new_v4();
+    let kunjungan_id: Uuid = row.get("kunjungan_id");
+    let warga_id: Uuid = row.get("warga_id");
+    let nomor_undian: String = row.get("nomor_undian");
+    let nama_enc: Vec<u8> = row.get("nama_enc");
+    let nik_enc: Vec<u8> = row.get("nik_enc");
+    let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    let drawn_at = Utc::now();
+
+    sqlx::query(
+        "INSERT INTO undian_pemenang (id, kunjungan_id, warga_id, nomor_undian, hadiah, drawn_by, drawn_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(winner_id)
+    .bind(kunjungan_id)
+    .bind(warga_id)
+    .bind(&nomor_undian)
+    .bind(&hadiah)
+    .bind(&session.username)
+    .bind(drawn_at)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin undian draw insert error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan pemenang undian")
+    })?;
+
+    write_audit_log(
+        &state.db,
+        &session,
+        "UNDIAN_DRAW",
+        "undian",
+        &winner_id.to_string(),
+        Some(format!(
+            "Pemenang nomor {nomor_undian} ({nama}){}",
+            hadiah.as_deref().map(|h| format!(" - Hadiah: {h}")).unwrap_or_default()
+        )),
+    )
+    .await;
+
+    emit_event(&state, "undian_drawn");
+
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id": winner_id,
+            "kunjungan_id": kunjungan_id,
+            "warga_id": warga_id,
+            "nama": nama,
+            "nik": nik,
+            "nomor_undian": nomor_undian,
+            "hadiah": hadiah,
+            "drawn_by": session.username,
+            "drawn_at": drawn_at,
+        })),
+    ))
+}
+
+pub(crate) async fn admin_undian_delete_winner(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+
+    let row = sqlx::query("DELETE FROM undian_pemenang WHERE id = $1 RETURNING nomor_undian")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin undian delete winner error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menghapus pemenang undian")
+        })?;
+
+    let row = row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Data pemenang tidak ditemukan"))?;
+    let nomor_undian: String = row.get("nomor_undian");
+
+    write_audit_log(
+        &state.db,
+        &session,
+        "UNDIAN_DELETE_WINNER",
+        "undian",
+        &id.to_string(),
+        Some(format!("Hapus pemenang nomor {nomor_undian}")),
+    )
+    .await;
+
+    emit_event(&state, "undian_updated");
+
+    Ok(Json(serde_json::json!({ "ok": true, "id": id })))
+}
+
+pub(crate) async fn admin_undian_reset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+
+    let res = sqlx::query("DELETE FROM undian_pemenang")
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin undian reset error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mereset pemenang undian")
+        })?;
+
+    write_audit_log(
+        &state.db,
+        &session,
+        "UNDIAN_RESET",
+        "undian",
+        "all",
+        Some(format!("Reset {} pemenang undian", res.rows_affected())),
+    )
+    .await;
+
+    emit_event(&state, "undian_reset");
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "deleted": res.rows_affected(),
+    })))
 }

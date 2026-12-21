@@ -2,18 +2,22 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   adminBanWarga,
   adminCreatePetugas,
   adminDeleteLog,
   adminDeletePetugas,
+  adminDeleteUndianWinner,
   adminDeleteWarga,
+  adminDrawUndian,
+  adminGetUndian,
   adminListAuditLogs,
   adminListBans,
   adminListLogs,
   adminListPetugas,
   adminListWarga,
+  adminResetUndian,
   adminUnbanWarga,
   adminUpdatePetugas,
   adminUpdateWarga,
@@ -23,18 +27,21 @@ import {
   getPetugasToken,
   petugasLogout,
 } from "@/lib/api";
+import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { downloadQrPng } from "@/lib/qr";
 import type {
   AdminBanItem,
   AdminLogItem,
   AdminPetugasItem,
   AdminStats,
+  AdminUndianResponse,
   AdminWargaItem,
   AuditLogItem,
   PetugasSession,
+  UndianPemenangItem,
 } from "@/types/ocr";
 
-type Tab = "ringkasan" | "warga" | "petugas" | "bans" | "logs" | "audit";
+type Tab = "ringkasan" | "warga" | "petugas" | "bans" | "logs" | "undian" | "audit";
 
 function formatTanggalIndo(iso: string | null): string {
   if (!iso) return "-";
@@ -70,6 +77,15 @@ export default function AdminDashboardPage() {
   const [auditItems, setAuditItems] = useState<AuditLogItem[]>([]);
   const [logStatus, setLogStatus] = useState("");
   const [logDate, setLogDate] = useState("");
+
+  // Undian state
+  const [undianData, setUndianData] = useState<AdminUndianResponse | null>(null);
+  const [undianSearch, setUndianSearch] = useState("");
+  const [hadiahInput, setHadiahInput] = useState("");
+  const [drawing, setDrawing] = useState(false);
+  const [drawPreview, setDrawPreview] = useState<{ nomor_undian: string; nama: string } | null>(null);
+  const [lastWinner, setLastWinner] = useState<UndianPemenangItem | null>(null);
+  const rollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Modals
   const [petugasModal, setPetugasModal] = useState<{
@@ -140,6 +156,8 @@ export default function AdminDashboardPage() {
           setLogItems(
             await adminListLogs(authToken, { status: logStatus, date: logDate })
           );
+        } else if (activeTab === "undian") {
+          setUndianData(await adminGetUndian(authToken));
         } else if (activeTab === "audit") {
           setAuditItems(await adminListAuditLogs(authToken));
         }
@@ -155,6 +173,97 @@ export default function AdminDashboardPage() {
       void loadTabData(tab, token);
     }
   }, [token, session, tab, loadTabData]);
+
+  useEffect(() => {
+    return () => {
+      if (rollIntervalRef.current) clearInterval(rollIntervalRef.current);
+    };
+  }, []);
+
+  const handleRealtimeEvent = useCallback(() => {
+    if (!token || !session) return;
+    void loadTabData(tab, token);
+  }, [token, session, tab, loadTabData]);
+
+  const { isLive } = useRealtimeEvents(token && session ? token : null, handleRealtimeEvent);
+
+  async function handleDrawUndian() {
+    if (!token || drawing) return;
+    const pool = (undianData?.peserta ?? []).filter((p) => !p.sudah_menang && !p.is_banned);
+    if (pool.length === 0) {
+      setErrorMsg("Tidak ada peserta undian yang tersisa untuk dikocok.");
+      return;
+    }
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLastWinner(null);
+    setDrawing(true);
+
+    let idx = 0;
+    rollIntervalRef.current = setInterval(() => {
+      const pick = pool[Math.floor(Math.random() * pool.length)] || pool[idx % pool.length];
+      idx += 1;
+      setDrawPreview({ nomor_undian: pick.nomor_undian, nama: pick.nama });
+    }, 90);
+
+    try {
+      const [winner] = await Promise.all([
+        adminDrawUndian(token, hadiahInput.trim() || undefined),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+      if (rollIntervalRef.current) {
+        clearInterval(rollIntervalRef.current);
+        rollIntervalRef.current = null;
+      }
+      setDrawPreview({ nomor_undian: winner.nomor_undian, nama: winner.nama });
+      setLastWinner(winner);
+      setHadiahInput("");
+      setSuccessMsg(`Selamat! Pemenang nomor ${winner.nomor_undian} (${winner.nama}).`);
+      setUndianData(await adminGetUndian(token));
+    } catch (err) {
+      if (rollIntervalRef.current) {
+        clearInterval(rollIntervalRef.current);
+        rollIntervalRef.current = null;
+      }
+      setDrawPreview(null);
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mengocok undian.");
+    } finally {
+      setDrawing(false);
+    }
+  }
+
+  async function handleDeleteWinner(id: string) {
+    if (!token) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await adminDeleteUndianWinner(token, id);
+      if (lastWinner?.id === id) setLastWinner(null);
+      setSuccessMsg("Data pemenang berhasil dihapus.");
+      setUndianData(await adminGetUndian(token));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menghapus pemenang.");
+    }
+  }
+
+  async function handleResetUndian() {
+    if (!token) return;
+    if (!window.confirm("Reset seluruh daftar pemenang undian? Semua peserta akan bisa dikocok ulang.")) {
+      return;
+    }
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await adminResetUndian(token);
+      setLastWinner(null);
+      setDrawPreview(null);
+      setSuccessMsg(`Berhasil mereset ${res.deleted} pemenang undian.`);
+      setUndianData(await adminGetUndian(token));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mereset pemenang undian.");
+    }
+  }
 
   async function handleLogout() {
     if (token) await petugasLogout(token);
@@ -245,9 +354,23 @@ export default function AdminDashboardPage() {
         <header className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
-                Gerbang Warga — Admin
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
+                  Gerbang Warga — Admin
+                </p>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                    isLive
+                      ? "border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46]"
+                      : "border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B]"
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${isLive ? "bg-[#059669]" : "bg-[#94A3B8]"}`}
+                  />
+                  {isLive ? "Live" : "Offline"}
+                </span>
+              </div>
               <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">
                 Dashboard Admin
               </h1>
@@ -278,6 +401,7 @@ export default function AdminDashboardPage() {
                 ["petugas", "Petugas"],
                 ["bans", "Daftar Ban"],
                 ["logs", "Log Kunjungan"],
+                ["undian", "Undian"],
                 ["audit", "Audit Log"],
               ] as [Tab, string][]
             ).map(([key, label]) => (
@@ -641,6 +765,212 @@ export default function AdminDashboardPage() {
                   </div>
                 ))
               )}
+            </div>
+          </section>
+        )}
+        {/* TAB: UNDIAN */}
+        {tab === "undian" && (
+          <section className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="rounded-xl border border-[#CBD5E1] bg-white p-5">
+                <p className="text-sm font-medium text-[#475569]">Total Peserta Undian</p>
+                <p className="mt-1 font-mono text-3xl font-bold text-[#0F172A]">
+                  {undianData?.total_peserta ?? 0}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#6EE7B7] bg-[#ECFDF5] p-5">
+                <p className="text-sm font-medium text-[#065F46]">Sudah Menang</p>
+                <p className="mt-1 font-mono text-3xl font-bold text-[#065F46]">
+                  {undianData?.sudah_menang ?? 0}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#93C5FD] bg-[#EFF6FF] p-5">
+                <p className="text-sm font-medium text-[#1E3A8A]">Sisa Peserta</p>
+                <p className="mt-1 font-mono text-3xl font-bold text-[#1E3A8A]">
+                  {undianData?.sisa_peserta ?? 0}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+              <h2 className="text-xl font-semibold text-[#0F172A]">Panel Kocok Undian</h2>
+              <p className="mt-1 text-sm text-[#475569]">
+                Pemenang dipilih acak dari peserta dengan nomor undian yang tidak sedang di-ban dan belum pernah menang.
+              </p>
+
+              <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                <input
+                  type="text"
+                  value={hadiahInput}
+                  onChange={(e) => setHadiahInput(e.target.value)}
+                  disabled={drawing}
+                  placeholder="Nama Hadiah (opsional, contoh: Sepeda Gunung / Paket Sembako)"
+                  className="min-h-[48px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none disabled:bg-[#F1F5F9]"
+                />
+                <button
+                  type="button"
+                  disabled={drawing || (undianData?.sisa_peserta ?? 0) === 0}
+                  onClick={() => void handleDrawUndian()}
+                  className="min-h-[48px] rounded-lg bg-[#059669] px-6 py-2.5 text-base font-semibold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+                >
+                  {drawing ? "Mengocok..." : "Kocok Pemenang"}
+                </button>
+              </div>
+
+              {(drawing || drawPreview || lastWinner) && (
+                <div
+                  className={`mt-5 rounded-xl border-2 p-6 text-center ${
+                    lastWinner && !drawing
+                      ? "border-[#059669] bg-[#ECFDF5]"
+                      : "border-[#2563EB] bg-[#EFF6FF]"
+                  }`}
+                >
+                  <p className="text-sm font-semibold uppercase tracking-wide text-[#475569]">
+                    {drawing ? "Sedang Mengocok Nomor..." : "Pemenang Resmi Undian"}
+                  </p>
+                  <p className="mt-2 font-mono text-4xl font-bold text-[#0F172A] sm:text-5xl">
+                    {lastWinner && !drawing
+                      ? lastWinner.nomor_undian
+                      : drawPreview?.nomor_undian ?? "-"}
+                  </p>
+                  <p className="mt-2 text-2xl font-bold text-[#1E3A8A]">
+                    {lastWinner && !drawing ? lastWinner.nama : drawPreview?.nama ?? "-"}
+                  </p>
+                  {lastWinner && !drawing && lastWinner.hadiah && (
+                    <p className="mt-2 text-base font-semibold text-[#065F46]">
+                      Hadiah: {lastWinner.hadiah}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h2 className="text-xl font-semibold text-[#0F172A]">Riwayat Pemenang</h2>
+                {(undianData?.pemenang.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleResetUndian()}
+                    className="min-h-[44px] rounded-lg border-2 border-[#DC2626] bg-white px-4 py-2 text-sm font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
+                  >
+                    Reset Semua Pemenang
+                  </button>
+                )}
+              </div>
+
+              {(undianData?.pemenang.length ?? 0) === 0 ? (
+                <p className="py-6 text-center text-base text-[#475569]">
+                  Belum ada pemenang yang dikocok.
+                </p>
+              ) : (
+                <div className="mt-4 space-y-2">
+                  {undianData?.pemenang.map((w) => (
+                    <div
+                      key={w.id}
+                      className="flex flex-col gap-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <p className="text-base font-bold text-[#0F172A]">
+                          <span className="mr-2 rounded bg-[#059669] px-2 py-0.5 font-mono text-sm text-white">
+                            {w.nomor_undian}
+                          </span>
+                          {w.nama}
+                        </p>
+                        <p className="mt-0.5 font-mono text-sm text-[#475569]">
+                          {w.nik}
+                          {w.hadiah ? ` · Hadiah: ${w.hadiah}` : ""}
+                        </p>
+                        <p className="text-xs text-[#64748B]">
+                          Dikocok oleh @{w.drawn_by} · {formatTanggalIndo(w.drawn_at)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteWinner(w.id)}
+                        className="min-h-[40px] w-fit rounded-lg border border-[#FCA5A5] bg-white px-3 py-1.5 text-sm font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
+                      >
+                        Hapus
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h2 className="text-xl font-semibold text-[#0F172A]">Daftar Peserta Undian</h2>
+                <input
+                  type="text"
+                  value={undianSearch}
+                  onChange={(e) => setUndianSearch(e.target.value)}
+                  placeholder="Cari nama, NIK, atau nomor undian..."
+                  className="min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:max-w-sm"
+                />
+              </div>
+
+              {(() => {
+                const q = undianSearch.trim().toLowerCase();
+                const filtered = (undianData?.peserta ?? []).filter(
+                  (p) =>
+                    !q ||
+                    p.nama.toLowerCase().includes(q) ||
+                    p.nik.toLowerCase().includes(q) ||
+                    p.nomor_undian.toLowerCase().includes(q)
+                );
+                if (filtered.length === 0) {
+                  return (
+                    <p className="py-6 text-center text-base text-[#475569]">
+                      Tidak ada peserta undian yang cocok.
+                    </p>
+                  );
+                }
+                return (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[640px] border-collapse text-left text-base">
+                      <thead>
+                        <tr className="border-b border-[#CBD5E1] bg-[#F8FAFC] text-sm font-semibold text-[#475569]">
+                          <th className="px-3 py-3">No. Undian</th>
+                          <th className="px-3 py-3">Nama</th>
+                          <th className="px-3 py-3">NIK</th>
+                          <th className="px-3 py-3">Waktu Check-in</th>
+                          <th className="px-3 py-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2E8F0]">
+                        {filtered.map((p) => (
+                          <tr key={p.kunjungan_id} className="hover:bg-[#F8FAFC]">
+                            <td className="px-3 py-3 font-mono font-bold text-[#1D4ED8]">
+                              {p.nomor_undian}
+                            </td>
+                            <td className="px-3 py-3 font-medium text-[#0F172A]">{p.nama}</td>
+                            <td className="px-3 py-3 font-mono text-sm text-[#475569]">{p.nik}</td>
+                            <td className="px-3 py-3 text-sm text-[#475569]">
+                              {formatTanggalIndo(p.waktu_masuk)}
+                            </td>
+                            <td className="px-3 py-3">
+                              {p.sudah_menang ? (
+                                <span className="inline-flex rounded-lg bg-[#ECFDF5] px-2.5 py-1 text-xs font-bold text-[#065F46]">
+                                  Menang{p.hadiah ? ` (${p.hadiah})` : ""}
+                                </span>
+                              ) : p.is_banned ? (
+                                <span className="inline-flex rounded-lg bg-[#FEF2F2] px-2.5 py-1 text-xs font-bold text-[#991B1B]">
+                                  Diban
+                                </span>
+                              ) : (
+                                <span className="inline-flex rounded-lg bg-[#EFF6FF] px-2.5 py-1 text-xs font-semibold text-[#1E3A8A]">
+                                  Belum Menang
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
             </div>
           </section>
         )}
