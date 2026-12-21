@@ -97,6 +97,57 @@ async function fileToCompactDataUrl(file: File): Promise<string | undefined> {
   });
 }
 
+async function optimizeKtpForUpload(file: File): Promise<File> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const maxSide = 1280;
+        const largest = Math.max(img.width, img.height);
+        const needsResize = largest > maxSide;
+        const needsCompress = file.size > 500 * 1024;
+        if (!needsResize && !needsCompress) {
+          URL.revokeObjectURL(url);
+          resolve(file);
+          return;
+        }
+        const scale = needsResize ? maxSide / largest : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          URL.revokeObjectURL(url);
+          resolve(file);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(url);
+            if (!blob || blob.size >= file.size) {
+              resolve(file);
+              return;
+            }
+            resolve(new File([blob], "ktp.jpg", { type: "image/jpeg" }));
+          },
+          "image/jpeg",
+          0.85
+        );
+      } catch {
+        URL.revokeObjectURL(url);
+        resolve(file);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+    img.src = url;
+  });
+}
+
 interface KtpRegistrationFlowProps {
   mode?: "warga" | "petugas";
 }
@@ -173,7 +224,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
         setErrorMsg(err instanceof Error ? err.message : "Terjadi kesalahan saat memeriksa status.");
         setStep("upload");
       }
-    }, 1000);
+    }, 500);
 
     return () => {
       clearInterval(timer);
@@ -195,7 +246,8 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      const { job_id } = await submitOcrJob(file, consent);
+      const optimized = await optimizeKtpForUpload(file);
+      const { job_id } = await submitOcrJob(optimized, consent);
       setJobId(job_id);
       setStep("processing");
     } catch (err) {
@@ -499,6 +551,15 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga.
               </span>
             </label>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] px-4 py-3 text-base font-medium text-[#991B1B]"
+              >
+                {errorMsg}
+              </div>
+            )}
 
             <button
               type="button"

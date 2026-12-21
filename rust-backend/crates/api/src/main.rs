@@ -40,7 +40,7 @@ use tower_http::{
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FACE_DATAURL_BYTES: usize = 4 * 1024 * 1024;
 const PETUGAS_SESSION_TTL_SECS: u64 = 12 * 60 * 60;
 
@@ -241,7 +241,7 @@ async fn create_ocr_job(
                 if data.len() > MAX_IMAGE_BYTES {
                     return Err(api_error(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        "Ukuran gambar maksimal 3 MB",
+                        "Ukuran gambar maksimal 8 MB",
                     ));
                 }
                 image_bytes = Some(data.to_vec());
@@ -1656,7 +1656,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
         .with_state(state)
-        .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(TimeoutLayer::new(Duration::from_secs(15)))
         .layer(TraceLayer::new_for_http())
