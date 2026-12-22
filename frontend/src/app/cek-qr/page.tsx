@@ -130,12 +130,12 @@ function CekQrContent() {
             </div>
           )}
 
-          <div className="mt-6 border-t border-[#CBD5E1] pt-4 text-center">
+          <div className="mt-6 border-t-[3px] border-dashed border-[#111111] pt-4 text-center">
             <Link
               href="/"
-              className="inline-flex min-h-[48px] items-center justify-center text-base font-medium text-[#475569] hover:text-[#0F172A]"
+              className="inline-flex min-h-[48px] items-center justify-center text-base font-bold text-[#111111] hover:underline"
             >
-              Kembali ke Pendaftaran Warga
+              Kembali ke Beranda
             </Link>
           </div>
         </div>
@@ -148,8 +148,10 @@ export default function CekQrPage() {
   return (
     <Suspense
       fallback={
-        <main className="min-h-screen bg-[#F8FAFC] px-4 py-12 text-center text-base text-[#475569]">
-          Memuat halaman...
+        <main className="flex min-h-screen items-center justify-center bg-[#FFF6E0] px-4 py-12">
+          <div className="nb-card bg-white px-6 py-4 text-base font-bold text-[#111111]">
+            Memuat halaman...
+          </div>
         </main>
       }
     >

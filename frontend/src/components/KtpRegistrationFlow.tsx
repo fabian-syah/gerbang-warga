@@ -335,7 +335,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       const qrImg = await QRCode.toDataURL(saved.qr_token, {
         width: 320,
         margin: 2,
-        color: { dark: "#0F172A", light: "#FFFFFF" },
+        color: { dark: "#111111", light: "#FFFFFF" },
       });
       setTicket(saved);
       setQrDataUrl(qrImg);
