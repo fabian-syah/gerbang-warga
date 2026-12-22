@@ -27,17 +27,11 @@ export default function HomePage() {
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-[#FFF6E0] px-4 py-10">
       <div className="w-full max-w-3xl space-y-6">
-        <header className="nb-card bg-[#FFC700] p-6 sm:p-8">
+        <header className="nb-card bg-[#FFC700] p-5 sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="inline-block rounded-md border-2 border-[#111111] bg-white px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-[#111111]">
               Gerbang Warga
             </span>
-            <Link
-              href="/petugas/login"
-              className="nb-btn inline-flex min-h-[44px] items-center bg-white px-4 text-sm font-extrabold text-[#111111]"
-            >
-              Login Petugas
-            </Link>
           </div>
           <h1 className="mt-4 font-display text-3xl font-extrabold leading-tight text-[#111111] sm:text-5xl">
             Daftar & Ambil Tiket QR Emas
@@ -80,8 +74,8 @@ export default function HomePage() {
           </Link>
         </section>
 
-        <section className="nb-card flex flex-col gap-3 bg-white sm:flex-row sm:items-center sm:justify-between">
-          <div>
+        <section className="nb-card flex flex-col gap-4 bg-white p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <div className="space-y-1">
             <p className="font-display text-lg font-extrabold text-[#111111]">
               Lupa atau kehilangan tiket QR?
             </p>
@@ -91,7 +85,7 @@ export default function HomePage() {
           </div>
           <Link
             href="/cek-qr"
-            className="nb-btn inline-flex min-h-[48px] shrink-0 items-center justify-center bg-[#FFC700] px-5 text-base font-extrabold text-[#111111]"
+            className="nb-btn inline-flex min-h-[48px] w-full shrink-0 items-center justify-center bg-[#FFC700] px-5 text-base font-extrabold text-[#111111] sm:w-auto"
           >
             Cek QR Saya
           </Link>

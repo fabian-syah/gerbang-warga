@@ -356,3 +356,20 @@ npm run build
 - **Config tuning:** `rust-backend/nginx.conf.example`, `rust-backend/postgresql.conf.example`, `docker-compose.yml` (PgBouncer `MAX_CLIENT_CONN=1000`, `DEFAULT_POOL_SIZE=60`), dan script k6 `rust-backend/k6/load_test_v2.js`.
 - **Env baru:** `REQUIRE_HEAD_TURN=false`, `RETENTION_DAYS=30`, `MAX_SSE_CONNECTIONS=200`, `FACE_MAX_CONCURRENCY=4`, `RATE_LIMIT_IP_PER_MIN=600`.
 - **Saran operasional:** aktifkan **pra-registrasi online sebelum hari acara** agar di lokasi warga cukup scan QR; pastikan **bandwidth & kestabilan Wi-Fi/seluler venue** memadai karena itu sering menjadi bottleneck utama.
+
+---
+
+## 10. Routing Berbasis Subdomain (1 Next.js App + Nginx)
+
+- **Middleware:** `frontend/src/middleware.ts` (aturan dilewati otomatis pada `localhost` / `127.0.0.1` agar dev lokal tetap bebas mengakses semua path).
+- **Konfigurasi Nginx:** [nginx-subdomains.conf.example](file:///d:/bian/gerbang-warga/nginx-subdomains.conf.example) (`client_max_body_size 32M;`, proxy `/api/` ke `http://127.0.0.1:8088`, SSE `location = /api/v1/events/stream` dengan `proxy_buffering off; proxy_cache off; gzip off; proxy_read_timeout 3600s;`, proxy `/` ke `http://127.0.0.1:3000`).
+
+| Subdomain | Tujuan / Rewrite | Akses Diblokir |
+| :--- | :--- | :--- |
+| `cekwarga.my.id` / `www.cekwarga.my.id` | Pendaftaran dewasa (KTP) & `/cek-qr` | `/petugas*`, `/admin*`, `/booth*` |
+| `anak.cekwarga.my.id` | `/` → `/anak` (tanpa KTP/NIK) | `/cek-qr`, `/petugas*`, `/admin*`, `/booth*` |
+| `petugas.cekwarga.my.id` | `/` → `/petugas` (izinkan `/petugas/login`) | `/admin*` |
+| `admin.cekwarga.my.id` | `/` → `/admin` (izinkan `/petugas/login`) | — |
+| `booth.cekwarga.my.id` | `/` → `/booth-scan` (scanner QR ringkas memakai API scan petugas & checklist `golden_ticket`) | `/admin*` |
+
+- **Privasi publik:** Tombol/link **Login Petugas** telah dihapus dari seluruh halaman publik (`/`, `KtpRegistrationFlow`, `/anak`, `/cek-qr`).

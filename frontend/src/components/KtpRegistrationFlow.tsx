@@ -384,16 +384,16 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
 
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 sm:py-10">
-      <header className="mb-6 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+      <header className="nb-card mb-6 bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <p className="text-sm font-semibold uppercase tracking-wide text-[#1D4ED8]">
+            <span className="inline-block rounded-md border-2 border-[#111111] bg-[#FFC700] px-2.5 py-0.5 text-xs font-extrabold uppercase tracking-wide text-[#111111]">
               Gerbang Warga
-            </p>
-            <h1 className="mt-1 text-2xl font-bold text-[#0F172A] sm:text-3xl">
+            </span>
+            <h1 className="mt-2 font-display text-2xl font-extrabold text-[#111111] sm:text-3xl">
               {mode === "petugas" ? "Daftarkan Warga Baru" : "Daftar Warga"}
             </h1>
-            <p className="mt-1.5 text-base text-[#475569]">
+            <p className="mt-1.5 text-base font-medium text-[#111111]/80">
               Foto KTP untuk isi formulir otomatis, ambil foto wajah, lalu simpan untuk membuat tiket QR.
             </p>
           </div>
@@ -402,30 +402,22 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
             {mode === "petugas" ? (
               <Link
                 href="/petugas"
-                className="inline-flex min-h-[48px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="nb-btn inline-flex min-h-[48px] w-full items-center justify-center bg-[#FFF6E0] px-4 py-2 text-base font-extrabold text-[#111111] sm:w-auto"
               >
                 Kembali ke Dashboard
               </Link>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                <Link
-                  href="/cek-qr"
-                  className="inline-flex min-h-[48px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
-                >
-                  Lupa QR? Cek dengan NIK
-                </Link>
-                <Link
-                  href="/petugas/login"
-                  className="inline-flex min-h-[48px] items-center justify-center rounded-lg border border-[#1D4ED8] bg-white px-4 py-2 text-base font-semibold text-[#1D4ED8] hover:bg-[#EFF6FF]"
-                >
-                  Login Petugas
-                </Link>
-              </div>
+              <Link
+                href="/cek-qr"
+                className="nb-btn inline-flex min-h-[48px] w-full items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111] sm:w-auto"
+              >
+                Lupa QR? Cek dengan NIK
+              </Link>
             )}
           </div>
         </div>
 
-        <nav aria-label="Langkah pendaftaran" className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <nav aria-label="Langkah pendaftaran" className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {[
             { num: 1, label: "Foto KTP" },
             { num: 2, label: "Baca Data" },
@@ -437,12 +429,12 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
             return (
               <div
                 key={item.num}
-                className={`rounded-lg border px-3 py-2 text-sm font-medium ${
+                className={`rounded-[10px] border-[3px] border-[#111111] px-3 py-2 text-sm font-extrabold ${
                   active
-                    ? "border-[#1D4ED8] bg-[#EFF6FF] text-[#1E3A8A]"
+                    ? "bg-[#FFC700] text-[#111111] shadow-[3px_3px_0_#111111]"
                     : passed
-                      ? "border-[#047857] bg-[#ECFDF5] text-[#065F46]"
-                      : "border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B]"
+                      ? "bg-[#2FD27A] text-[#111111]"
+                      : "bg-[#FFF6E0] text-[#111111]/65"
                 }`}
               >
                 <span className="font-mono font-bold">{item.num}.</span> {item.label}
@@ -455,20 +447,16 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       {errorMsg && (
         <div
           role="alert"
-          className={`mb-6 space-y-2 rounded-xl border-2 px-5 py-4 text-base font-medium ${
-            bannedInfo
-              ? "border-[#DC2626] bg-[#FEF2F2] text-[#7F1D1D]"
-              : "border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]"
-          }`}
+          className="mb-6 space-y-2 rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-5 py-4 text-base font-bold text-white shadow-[4px_4px_0_#111111]"
         >
-          <p className={bannedInfo ? "text-lg font-bold text-[#991B1B]" : ""}>
+          <p className={bannedInfo ? "text-lg font-extrabold" : ""}>
             {errorMsg}
           </p>
           {bannedInfo && (
-            <div className="space-y-1 text-base text-[#7F1D1D]">
+            <div className="space-y-1 text-base">
               <p>
                 Terdeteksi lewat:{" "}
-                <span className="font-bold uppercase">
+                <span className="font-extrabold uppercase">
                   {bannedInfo.matchedBy === "both"
                     ? "NIK & Wajah"
                     : bannedInfo.matchedBy === "face"
@@ -477,7 +465,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 </span>
               </p>
               <p>
-                Alasan Ban: <span className="font-bold">{bannedInfo.reason}</span>
+                Alasan Ban: <span className="font-extrabold">{bannedInfo.reason}</span>
               </p>
             </div>
           )}
@@ -488,7 +476,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                   ? `/petugas?nik=${encodeURIComponent(duplicateNik)}`
                   : `/cek-qr?nik=${encodeURIComponent(duplicateNik)}`
               }
-              className="inline-flex min-h-[48px] items-center justify-center rounded-lg bg-[#2563EB] px-4 py-2 text-base font-semibold text-white hover:bg-[#1D4ED8]"
+              className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111]"
             >
               Cek & Download QR dengan NIK Ini
             </Link>
@@ -497,13 +485,13 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       )}
 
       {step === "upload" && (
-        <section className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+        <section className="nb-card bg-white p-5 sm:p-6">
           <div className="space-y-5">
             <div>
-              <h2 className="text-xl font-semibold text-[#0F172A]">
+              <h2 className="font-display text-xl font-extrabold text-[#111111]">
                 1. Foto atau Pilih Gambar KTP
               </h2>
-              <p className="mt-1 text-base text-[#475569]">
+              <p className="mt-1 text-base font-medium text-[#111111]/80">
                 Pastikan KTP berada di tempat terang, seluruh bagian masuk bingkai, dan tulisan terbaca jelas.
               </p>
             </div>
@@ -520,7 +508,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
               />
               <label
                 htmlFor="ktp-camera-input"
-                className="flex min-h-[56px] cursor-pointer items-center justify-center rounded-lg bg-[#1D4ED8] px-5 py-3 text-center text-base font-semibold text-white hover:bg-[#1E40AF]"
+                className="nb-btn flex min-h-[56px] cursor-pointer items-center justify-center bg-[#4D7CFF] px-5 py-3 text-center text-base font-extrabold text-white"
               >
                 Foto KTP (Kamera Belakang)
               </label>
@@ -535,32 +523,32 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
               />
               <label
                 htmlFor="ktp-gallery-input"
-                className="flex min-h-[56px] cursor-pointer items-center justify-center rounded-lg border-2 border-[#CBD5E1] bg-white px-5 py-3 text-center text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="nb-btn flex min-h-[56px] cursor-pointer items-center justify-center bg-white px-5 py-3 text-center text-base font-extrabold text-[#111111]"
               >
                 Pilih File / Galeri
               </label>
             </div>
 
             {previewUrl && (
-              <div className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3">
-                <p className="mb-2 text-sm font-medium text-[#475569]">
+              <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-3">
+                <p className="mb-2 text-sm font-bold text-[#111111]">
                   Pratinjau KTP terpilih ({file?.name})
                 </p>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={previewUrl}
                   alt="Pratinjau KTP"
-                  className="max-h-72 w-full rounded-lg border border-[#CBD5E1] bg-white object-contain"
+                  className="max-h-72 w-full rounded-[10px] border-[2px] border-[#111111] bg-white object-contain"
                 />
               </div>
             )}
 
-            <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 text-base text-[#0F172A]">
+            <label className="flex cursor-pointer items-start gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4 text-base font-semibold text-[#111111]">
               <input
                 type="checkbox"
                 checked={consent}
                 onChange={(e) => setConsent(e.target.checked)}
-                className="mt-1 h-5 w-5 shrink-0 accent-[#1D4ED8]"
+                className="mt-1 h-5 w-5 shrink-0 accent-[#111111]"
               />
               <span>
                 Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga.
@@ -570,7 +558,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
             {errorMsg && (
               <div
                 role="alert"
-                className="rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] px-4 py-3 text-base font-medium text-[#991B1B]"
+                className="rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-4 py-3 text-base font-bold text-white shadow-[4px_4px_0_#111111]"
               >
                 {errorMsg}
               </div>
@@ -580,7 +568,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
               type="button"
               disabled={!file || !consent || submitting}
               onClick={handleProcessKtp}
-              className="min-h-[56px] w-full rounded-lg bg-[#047857] px-6 py-3 text-lg font-semibold text-white hover:bg-[#065F46] disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+              className="nb-btn min-h-[56px] w-full bg-[#2FD27A] px-6 py-3 text-lg font-extrabold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none"
             >
               {submitting ? "Mengirim Foto KTP..." : "Proses KTP"}
             </button>
@@ -589,15 +577,15 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       )}
 
       {step === "processing" && (
-        <section className="rounded-xl border border-[#CBD5E1] bg-white p-6 sm:p-8">
-          <h2 className="text-xl font-semibold text-[#0F172A]">
+        <section className="nb-card bg-white p-6 sm:p-8">
+          <h2 className="font-display text-xl font-extrabold text-[#111111]">
             Membaca data dari foto KTP...
           </h2>
-          <p className="mt-2 text-base text-[#475569]">
+          <p className="mt-2 text-base font-medium text-[#111111]/80">
             Mohon tunggu sebentar. Sistem sedang mengisi formulir otomatis dari foto Anda.
           </p>
           {jobId && (
-            <p className="mt-3 font-mono text-sm text-[#64748B]">
+            <p className="mt-3 font-mono text-sm font-bold text-[#475569]">
               ID Proses: {jobId}
             </p>
           )}
@@ -605,7 +593,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
             <button
               type="button"
               onClick={handleCancelProcessing}
-              className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-2 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+              className="nb-btn min-h-[48px] bg-white px-5 py-2 text-base font-extrabold text-[#111111]"
             >
               Batal / Unggah Ulang
             </button>
@@ -616,7 +604,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       {step === "review" && (
         <section className="space-y-6">
           {ocrWarnings.length > 0 && (
-            <div className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-5 py-4 text-base text-[#92400E]">
+            <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] px-5 py-4 text-base font-bold text-[#111111] shadow-[4px_4px_0_#111111]">
               Sebagian data belum terbaca otomatis. Silakan periksa dan lengkapi kolom yang kosong.
             </div>
           )}
@@ -624,15 +612,15 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {previewUrl && (
               <div className="lg:col-span-5">
-                <div className="rounded-xl border border-[#CBD5E1] bg-white p-4">
+                <div className="nb-card bg-white p-4">
                   <div className="flex items-center justify-between lg:mb-3">
-                    <span className="text-base font-semibold text-[#0F172A]">
+                    <span className="font-display text-base font-extrabold text-[#111111]">
                       Foto KTP
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowPhotoOnMobile((v) => !v)}
-                      className="min-h-[40px] rounded-lg border border-[#CBD5E1] px-3 text-sm font-medium text-[#1D4ED8] lg:hidden"
+                      className="nb-btn min-h-[40px] bg-[#FFF6E0] px-3 text-sm font-extrabold text-[#111111] lg:hidden"
                     >
                       {showPhotoOnMobile ? "Sembunyikan" : "Tampilkan"}
                     </button>
@@ -642,7 +630,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     <img
                       src={previewUrl}
                       alt="Foto KTP untuk verifikasi"
-                      className="w-full rounded-lg border border-[#CBD5E1] object-contain"
+                      className="w-full rounded-[10px] border-[2px] border-[#111111] object-contain"
                     />
                   </div>
                 </div>
@@ -651,13 +639,13 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
 
             <form
               onSubmit={handleSaveResident}
-              className={`${previewUrl ? "lg:col-span-7" : "lg:col-span-12"} space-y-6 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6`}
+              className={`${previewUrl ? "lg:col-span-7" : "lg:col-span-12"} nb-card space-y-6 bg-white p-5 sm:p-6`}
             >
               <div>
-                <h2 className="text-xl font-semibold text-[#0F172A]">
+                <h2 className="font-display text-xl font-extrabold text-[#111111]">
                   Periksa Data KTP
                 </h2>
-                <p className="mt-1 text-base text-[#475569]">
+                <p className="mt-1 text-base font-medium text-[#111111]/80">
                   Semua kolom dapat diubah jika ada huruf yang kurang tepat.
                 </p>
               </div>
@@ -695,13 +683,13 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 />
 
                 <div>
-                  <label className="block text-base font-medium text-[#0F172A]">
+                  <label className="block text-base font-bold text-[#111111]">
                     Jenis Kelamin
                   </label>
                   <select
                     value={form.jenis_kelamin ?? ""}
                     onChange={(e) => updateField("jenis_kelamin", e.target.value)}
-                    className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                    className="nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
                   >
                     <option value="">Pilih jenis kelamin</option>
                     {JENIS_KELAMIN_OPTIONS.map((opt) => (
@@ -711,7 +699,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     ))}
                   </select>
                   {!form.jenis_kelamin && (
-                    <p className="mt-1 text-sm text-[#64748B]">
+                    <p className="mt-1 text-sm font-medium text-[#64748B]">
                       Belum terbaca, silakan isi manual
                     </p>
                   )}
@@ -749,13 +737,13 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 />
 
                 <div>
-                  <label className="block text-base font-medium text-[#0F172A]">
+                  <label className="block text-base font-bold text-[#111111]">
                     Agama
                   </label>
                   <select
                     value={form.agama ?? ""}
                     onChange={(e) => updateField("agama", e.target.value)}
-                    className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                    className="nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
                   >
                     <option value="">Pilih agama</option>
                     {AGAMA_OPTIONS.map((opt) => (
@@ -765,20 +753,20 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     ))}
                   </select>
                   {!form.agama && (
-                    <p className="mt-1 text-sm text-[#64748B]">
+                    <p className="mt-1 text-sm font-medium text-[#64748B]">
                       Belum terbaca, silakan isi manual
                     </p>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-base font-medium text-[#0F172A]">
+                  <label className="block text-base font-bold text-[#111111]">
                     Status Perkawinan
                   </label>
                   <select
                     value={form.status_perkawinan ?? ""}
                     onChange={(e) => updateField("status_perkawinan", e.target.value)}
-                    className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                    className="nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
                   >
                     <option value="">Pilih status perkawinan</option>
                     {STATUS_PERKAWINAN_OPTIONS.map((opt) => (
@@ -788,7 +776,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     ))}
                   </select>
                   {!form.status_perkawinan && (
-                    <p className="mt-1 text-sm text-[#64748B]">
+                    <p className="mt-1 text-sm font-medium text-[#64748B]">
                       Belum terbaca, silakan isi manual
                     </p>
                   )}
@@ -804,26 +792,28 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 </div>
               </div>
 
-              <LiveFaceCamera
-                value={facePhoto}
-                onChange={setFacePhoto}
-                defaultFacing={mode === "petugas" ? "environment" : "user"}
-                onChallengeChange={setLivenessChallenge}
-                requireLiveness={requireHeadTurn}
-              />
+              <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4">
+                <LiveFaceCamera
+                  value={facePhoto}
+                  onChange={setFacePhoto}
+                  defaultFacing={mode === "petugas" ? "environment" : "user"}
+                  onChallengeChange={setLivenessChallenge}
+                  requireLiveness={requireHeadTurn}
+                />
+              </div>
 
-              <div className="flex flex-col gap-3 border-t border-[#CBD5E1] pt-5 sm:flex-row sm:justify-between">
+              <div className="flex flex-col gap-3 border-t-[3px] border-dashed border-[#111111] pt-5 sm:flex-row sm:justify-between">
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="min-h-[52px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+                  className="nb-btn min-h-[52px] bg-white px-5 py-3 text-base font-extrabold text-[#111111]"
                 >
                   Unggah Ulang
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-[52px] rounded-lg bg-[#047857] px-6 py-3 text-base font-semibold text-white hover:bg-[#065F46] disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+                  className="nb-btn min-h-[52px] bg-[#2FD27A] px-6 py-3 text-base font-extrabold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none"
                 >
                   {submitting ? "Menyimpan..." : "Simpan & Buat QR"}
                 </button>
@@ -834,52 +824,54 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       )}
 
       {step === "ticket" && ticket && (
-        <section className="mx-auto max-w-md rounded-xl border border-[#CBD5E1] bg-white p-6 text-center sm:p-8">
-          <p className="text-sm font-semibold uppercase tracking-wide text-[#047857]">
+        <section className="mx-auto max-w-md rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-6 text-center shadow-[6px_6px_0_#111111] sm:p-8">
+          <span className="inline-block rounded-md border-2 border-[#111111] bg-[#2FD27A] px-3 py-1 text-xs font-extrabold uppercase text-[#111111]">
             Pendaftaran Berhasil
-          </p>
-          <h2 className="mt-1 text-2xl font-bold text-[#0F172A]">
+          </span>
+          <h2 className="mt-3 font-display text-2xl font-extrabold text-[#111111]">
             Tiket QR Warga
           </h2>
-          <p className="mt-2 text-base text-[#475569]">
+          <p className="mt-2 text-base font-semibold text-[#111111]/85">
             Simpan atau screenshot halaman ini, lalu tunjukkan ke petugas saat masuk.
           </p>
 
+          <div className="my-5 border-t-[3px] border-dashed border-[#111111]" />
+
           {qrDataUrl && (
-            <div className="my-6 inline-block rounded-xl border-2 border-[#CBD5E1] bg-white p-4">
+            <div className="my-4 inline-block rounded-[12px] border-[3px] border-[#111111] bg-white p-4">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={qrDataUrl} alt="Kode QR Tiket Warga" className="h-64 w-64" />
+              <img src={qrDataUrl} alt="Kode QR Tiket Warga" className="h-60 w-60" />
             </div>
           )}
 
-          <div className="space-y-1 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 text-left">
-            <p className="text-sm text-[#475569]">Nama</p>
-            <p className="text-lg font-bold text-[#0F172A]">{ticket.nama}</p>
-            <p className="pt-2 text-sm text-[#475569]">NIK</p>
-            <p className="font-mono text-base font-semibold text-[#0F172A]">{ticket.nik_masked}</p>
-            <p className="pt-2 text-sm text-[#475569]">Kode Tiket</p>
-            <p className="font-mono text-sm text-[#475569]">{ticket.qr_token}</p>
+          <div className="space-y-1 rounded-[12px] border-[3px] border-[#111111] bg-white p-4 text-left">
+            <p className="text-xs font-bold uppercase text-[#475569]">Nama</p>
+            <p className="text-lg font-extrabold text-[#111111]">{ticket.nama}</p>
+            <p className="pt-2 text-xs font-bold uppercase text-[#475569]">NIK</p>
+            <p className="font-mono text-base font-bold text-[#111111]">{ticket.nik_masked}</p>
+            <p className="pt-2 text-xs font-bold uppercase text-[#475569]">Kode Tiket</p>
+            <p className="font-mono text-sm font-bold text-[#475569]">{ticket.qr_token}</p>
           </div>
 
           <div className="mt-6 flex flex-col gap-3">
             <button
               type="button"
               onClick={() => void downloadQrPng(ticket.qr_token, ticket.nama)}
-              className="min-h-[52px] w-full rounded-lg bg-[#059669] px-5 py-3 text-base font-semibold text-white hover:bg-[#047857]"
+              className="nb-btn min-h-[52px] w-full bg-[#2FD27A] px-5 py-3 text-base font-extrabold text-[#111111]"
             >
               Download QR (PNG)
             </button>
             <button
               type="button"
               onClick={handleReset}
-              className="min-h-[52px] w-full rounded-lg bg-[#1D4ED8] px-5 py-3 text-base font-semibold text-white hover:bg-[#1E40AF]"
+              className="nb-btn min-h-[52px] w-full bg-white px-5 py-3 text-base font-extrabold text-[#111111]"
             >
               Daftar Warga Lain
             </button>
             {mode === "petugas" && (
               <Link
                 href="/petugas"
-                className="inline-flex min-h-[52px] w-full items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="nb-btn inline-flex min-h-[52px] w-full items-center justify-center bg-[#4D7CFF] px-5 py-3 text-base font-extrabold text-white"
               >
                 Kembali ke Dashboard Petugas
               </Link>
@@ -912,21 +904,21 @@ function FieldInput({
 }: FieldInputProps) {
   return (
     <div>
-      <label className="block text-base font-medium text-[#0F172A]">
+      <label className="block text-base font-bold text-[#111111]">
         {label}
-        {required && <span className="ml-1 text-[#B91C1C]">*</span>}
+        {required && <span className="ml-1 text-[#FF4D4D]">*</span>}
       </label>
       <input
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#1D4ED8] focus:outline-none ${
-          mono ? "font-mono" : ""
+        className={`nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700] ${
+          mono ? "font-mono font-bold" : ""
         }`}
       />
       {emptyHint && (
-        <p className="mt-1 text-sm text-[#64748B]">
+        <p className="mt-1 text-sm font-medium text-[#64748B]">
           Belum terbaca, silakan isi manual
         </p>
       )}
