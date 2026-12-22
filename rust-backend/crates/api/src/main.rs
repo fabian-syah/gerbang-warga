@@ -319,7 +319,90 @@ async fn csrf_origin_check(
     next.run(req).await
 }
 
-pub(crate) async fn require_any_session(
+fn format_wib_hhmm(ts: DateTime<Utc>) -> String {
+    let wib = ts + chrono::Duration::hours(7);
+    wib.format("%H.%M").to_string()
+}
+
+fn request_hostname(headers: &HeaderMap) -> String {
+    let raw = headers
+        .get("x-forwarded-host")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()))
+        .unwrap_or("");
+    raw.trim()
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase()
+}
+
+fn portal_name_for_role(role: &str) -> (&'static str, &'static str) {
+    match role {
+        "admin" => ("Admin", "admin.cekwarga.my.id"),
+        "petugas" => ("Petugas", "petugas.cekwarga.my.id"),
+        "booth" => ("Booth", "booth.cekwarga.my.id"),
+        _ => ("terkait", "cekwarga.my.id"),
+    }
+}
+
+fn required_role_for_host(
+    headers: &HeaderMap,
+) -> Result<Option<&'static str>, (StatusCode, Json<ErrorBody>)> {
+    let host = request_hostname(headers);
+    if host.starts_with("admin.") {
+        return Ok(Some("admin"));
+    }
+    if host.starts_with("petugas.") {
+        return Ok(Some("petugas"));
+    }
+    if host.starts_with("booth.") {
+        return Ok(Some("booth"));
+    }
+
+    let strict_env = std::env::var("STRICT_HOST_ROLE").ok();
+    let strict_norm = strict_env.as_deref().map(|v| v.trim().to_lowercase());
+    let force_strict = matches!(strict_norm.as_deref(), Some("true") | Some("1") | Some("yes"));
+    let force_off = matches!(strict_norm.as_deref(), Some("false") | Some("0") | Some("no"));
+
+    if force_off {
+        return Ok(None);
+    }
+    if !force_strict && (host == "localhost" || host == "127.0.0.1") {
+        return Ok(None);
+    }
+
+    Err(api_error_coded(
+        StatusCode::FORBIDDEN,
+        "ROLE_HOST_MISMATCH",
+        "Portal tidak dikenali. Gunakan subdomain admin.cekwarga.my.id, petugas.cekwarga.my.id, atau booth.cekwarga.my.id.",
+    ))
+}
+
+fn ensure_role_matches_host(
+    headers: &HeaderMap,
+    user_role: &str,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    if let Some(expected_role) = required_role_for_host(headers)? {
+        if user_role != expected_role {
+            let (user_label, user_domain) = portal_name_for_role(user_role);
+            let (portal_label, _) = portal_name_for_role(expected_role);
+            return Err(api_error_coded(
+                StatusCode::FORBIDDEN,
+                "ROLE_HOST_MISMATCH",
+                format!(
+                    "Akun {user_label} tidak bisa login/mengakses di portal {portal_label}. Gunakan {user_domain}."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn require_any_session_raw(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
@@ -349,15 +432,25 @@ pub(crate) async fn require_any_session(
     Ok((token, session))
 }
 
+pub(crate) async fn require_any_session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
+    let (token, session) = require_any_session_raw(state, headers).await?;
+    ensure_role_matches_host(headers, &session.role)?;
+    Ok((token, session))
+}
+
 pub(crate) async fn require_petugas(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
     let (token, session) = require_any_session(state, headers).await?;
-    if session.role != "petugas" && session.role != "admin" {
-        return Err(api_error(
+    if session.role != "petugas" {
+        return Err(api_error_coded(
             StatusCode::FORBIDDEN,
-            "Akses khusus petugas atau admin",
+            "ROLE_HOST_MISMATCH",
+            "Akses khusus akun Petugas di portal petugas.cekwarga.my.id.",
         ));
     }
     Ok((token, session))
@@ -368,10 +461,11 @@ pub(crate) async fn require_booth(
     headers: &HeaderMap,
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
     let (token, session) = require_any_session(state, headers).await?;
-    if session.role != "booth" && session.role != "admin" {
-        return Err(api_error(
+    if session.role != "booth" {
+        return Err(api_error_coded(
             StatusCode::FORBIDDEN,
-            "Akses khusus booth atau admin",
+            "ROLE_HOST_MISMATCH",
+            "Akses khusus akun Booth di portal booth.cekwarga.my.id.",
         ));
     }
     Ok((token, session))
@@ -383,9 +477,10 @@ pub(crate) async fn require_admin(
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
     let (token, session) = require_any_session(state, headers).await?;
     if session.role != "admin" {
-        return Err(api_error(
+        return Err(api_error_coded(
             StatusCode::FORBIDDEN,
-            "Akses khusus Admin",
+            "ROLE_HOST_MISMATCH",
+            "Akses khusus akun Admin di portal admin.cekwarga.my.id.",
         ));
     }
     Ok((token, session))
@@ -1089,11 +1184,14 @@ async fn petugas_login(
     let _: Result<usize, _> = conn.del(&cd_key).await;
 
     let row = row_opt.unwrap();
+    let user_role: String = row.get("role");
+    ensure_role_matches_host(&headers, &user_role)?;
+
     let session = PetugasSession {
         id: row.get("id"),
         username: row.get("username"),
         nama: row.get("nama"),
-        role: row.get("role"),
+        role: user_role,
         booth_name: row.get("booth_name"),
     };
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -1124,7 +1222,7 @@ async fn petugas_logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
-    if let Ok((token, _)) = require_any_session(&state, &headers).await {
+    if let Ok((token, _)) = require_any_session_raw(&state, &headers).await {
         if let Ok(mut conn) = state.redis.get_multiplexed_async_connection().await {
             let _: Result<usize, _> = conn.del(format!("petugas:sess:{token}")).await;
         }
@@ -1426,6 +1524,23 @@ async fn lookup_warga_inner(
         })
         .collect();
 
+    let last_checkin_today_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT waktu_masuk FROM kunjungan \
+         WHERE warga_id = $1 \
+           AND status = 'diterima' \
+           AND (waktu_masuk AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date \
+         ORDER BY waktu_masuk DESC \
+         LIMIT 1",
+    )
+    .bind(warga_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        error!("lookup checked_in_today db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa status check-in hari ini")
+    })?;
+    let checked_in_today = last_checkin_today_at.is_some();
+
     Ok(Json(serde_json::json!({
         "id": warga_id,
         "kind": kind,
@@ -1450,7 +1565,9 @@ async fn lookup_warga_inner(
         "banned_at": banned_at,
         "ban_match": ban_match,
         "duplicate_face_match": duplicate_face_match,
-        "checked_in_today_at": serde_json::Value::Null,
+        "checked_in_today": checked_in_today,
+        "last_checkin_today_at": last_checkin_today_at,
+        "checked_in_today_at": last_checkin_today_at,
         "created_at": created_at,
         "total_kunjungan": total_kunjungan,
         "total_ditolak": total_ditolak,
@@ -1507,32 +1624,122 @@ async fn record_visit_inner(
 
     let id = Uuid::new_v4();
     let now = Utc::now();
-    sqlx::query(
-        "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan, nomor_undian) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(id)
-    .bind(warga_id)
-    .bind(session.id)
-    .bind(now)
-    .bind(&status)
-    .bind(&catatan)
-    .bind(&nomor_undian)
-    .execute(&state.db)
-    .await
-    .map_err(|e| {
-        if let sqlx::Error::Database(db_err) = &e {
-            if db_err.code().as_deref() == Some("23505") {
-                return api_error_coded(
-                    StatusCode::CONFLICT,
-                    "DUPLICATE_NOMOR_UNDIAN",
-                    "Nomor undian sudah digunakan oleh warga lain",
-                );
-            }
+
+    if status == "diterima" {
+        let mut tx = state.db.begin().await.map_err(|e| {
+            error!("checkin begin tx error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memulai transaksi check-in")
+        })?;
+
+        // Lock resident row to prevent double-click / concurrent check-in race conditions
+        let ban_row = sqlx::query(
+            "SELECT id, is_banned, ban_reason FROM residents WHERE id = $1 FOR UPDATE",
+        )
+        .bind(warga_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            error!("checkin lock resident db error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa status warga")
+        })?;
+        let ban_row = ban_row
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"))?;
+        let is_banned: bool = ban_row.get("is_banned");
+        if is_banned {
+            let ban_reason: Option<String> = ban_row.get("ban_reason");
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    detail: "Warga ini sedang di-ban dan tidak diizinkan check-in.".to_string(),
+                    code: Some("WARGA_BANNED".to_string()),
+                    message: Some("Warga ini sedang di-ban dan tidak diizinkan check-in.".to_string()),
+                    matched_by: Some("nik".to_string()),
+                    similarity: None,
+                    ban_reason,
+                    banned_at: None,
+                }),
+            ));
         }
-        error!("insert kunjungan db error: {}", e);
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencatat kunjungan")
-    })?;
+
+        // Enforce 1x check-in per calendar day (Asia/Jakarta, reset 00:00 WIB)
+        let prev_checkin: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT waktu_masuk \
+             FROM kunjungan \
+             WHERE warga_id = $1 \
+               AND status = 'diterima' \
+               AND (waktu_masuk AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date \
+             ORDER BY waktu_masuk DESC \
+             LIMIT 1",
+        )
+        .bind(warga_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            error!("checkin daily limit query error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa riwayat check-in hari ini")
+        })?;
+
+        if let Some(prev_ts) = prev_checkin {
+            let jam_wib = format_wib_hhmm(prev_ts);
+            return Err(api_error_coded(
+                StatusCode::CONFLICT,
+                "ALREADY_CHECKED_IN_TODAY",
+                format!(
+                    "Warga sudah check-in hari ini pukul {jam_wib} WIB. Check-in ulang baru bisa setelah pukul 00.00 WIB (ganti hari)."
+                ),
+            ));
+        }
+
+        sqlx::query(
+            "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan, nomor_undian) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(warga_id)
+        .bind(session.id)
+        .bind(now)
+        .bind(&status)
+        .bind(&catatan)
+        .bind(&nomor_undian)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            if let sqlx::Error::Database(db_err) = &e {
+                if db_err.code().as_deref() == Some("23505") {
+                    return api_error_coded(
+                        StatusCode::CONFLICT,
+                        "DUPLICATE_NOMOR_UNDIAN",
+                        "Nomor undian sudah digunakan oleh warga lain",
+                    );
+                }
+            }
+            error!("insert kunjungan db error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencatat kunjungan")
+        })?;
+
+        tx.commit().await.map_err(|e| {
+            error!("checkin commit tx error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan check-in")
+        })?;
+    } else {
+        sqlx::query(
+            "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan, nomor_undian) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(warga_id)
+        .bind(session.id)
+        .bind(now)
+        .bind(&status)
+        .bind(&catatan)
+        .bind(&nomor_undian)
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            error!("insert kunjungan (ditolak) db error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencatat penolakan kunjungan")
+        })?;
+    }
 
     emit_event(
         state,
@@ -1595,33 +1802,6 @@ async fn petugas_checkin_warga(
         Some(Json(b)) => (b.catatan, b.nomor_undian),
         None => (None, None),
     };
-
-    // Block only if resident is banned (daily anti-passback removed)
-    let ban_row = sqlx::query("SELECT is_banned, ban_reason FROM residents WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| {
-            error!("checkin ban check db error: {}", e);
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa status warga")
-        })?;
-    let ban_row = ban_row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"))?;
-    let is_banned: bool = ban_row.get("is_banned");
-    if is_banned {
-        let ban_reason: Option<String> = ban_row.get("ban_reason");
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(ErrorBody {
-                detail: "Warga ini sedang di-ban dan tidak diizinkan check-in.".to_string(),
-                code: Some("WARGA_BANNED".to_string()),
-                message: Some("Warga ini sedang di-ban dan tidak diizinkan check-in.".to_string()),
-                matched_by: Some("nik".to_string()),
-                similarity: None,
-                ban_reason,
-                banned_at: None,
-            }),
-        ));
-    }
 
     record_visit_inner(&state, &session, id, "diterima", note, nomor_undian).await
 }
@@ -1841,8 +2021,9 @@ async fn stream_events(
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal membaca sesi"))?;
     let raw = raw.ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Sesi habis, silakan login ulang"))?;
-    let _: PetugasSession = serde_json::from_str(&raw)
+    let session: PetugasSession = serde_json::from_str(&raw)
         .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Sesi tidak valid"))?;
+    ensure_role_matches_host(&headers, &session.role)?;
 
     let prev = state.sse_connections.fetch_add(1, Ordering::SeqCst);
     if prev >= state.max_sse_connections {

@@ -129,7 +129,7 @@ export default function AdminDashboardPage() {
     getPetugasMe()
       .then((me) => {
         if (me.role !== "admin") {
-          router.replace("/petugas");
+          router.replace("/petugas/login?next=/admin");
           return;
         }
         setSession(me);
@@ -397,12 +397,6 @@ export default function AdminDashboardPage() {
               <p className="text-sm text-[#475569]">Masuk sebagai {session.nama}</p>
             </div>
             <div className="flex flex-wrap gap-3">
-              <Link
-                href="/petugas"
-                className="inline-flex min-h-[48px] items-center justify-center rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base font-semibold text-[#111111] hover:bg-[#EFF6FF]"
-              >
-                Buka Scanner Petugas
-              </Link>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -830,7 +824,7 @@ export default function AdminDashboardPage() {
                       <p className="text-base font-bold text-[#111111]">
                         {l.warga_nama}{" "}
                         <span className="font-mono text-sm font-normal text-[#475569]">
-                          ({l.warga_nik})
+                          {l.warga_nik?.trim() ? `(${l.warga_nik.trim()})` : "(Anak)"}
                         </span>
                       </p>
                       <p className="text-sm text-[#475569]">

@@ -2,8 +2,30 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { petugasLogin } from "@/lib/api";
+
+function getPortalBranding(): { title: string; subtitle: string } {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    if (host.startsWith("admin.")) {
+      return {
+        title: "Login Admin",
+        subtitle: "Masuk khusus akun Administrator untuk mengelola data warga, akun, undian, dan Golden Ticket.",
+      };
+    }
+    if (host.startsWith("booth.")) {
+      return {
+        title: "Login Booth",
+        subtitle: "Masuk khusus akun Booth untuk memindai tiket QR, melihat nomor undian, dan menandai Golden Ticket.",
+      };
+    }
+  }
+  return {
+    title: "Login Petugas",
+    subtitle: "Masuk untuk memindai tiket QR, melihat status Golden Ticket, dan mencatat kunjungan warga.",
+  };
+}
 
 function getSafeNextPath(raw: string | null): string | null {
   if (!raw) return null;
@@ -35,6 +57,14 @@ function LoginFormContent() {
   const [password, setPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [branding, setBranding] = useState({
+    title: "Login Petugas",
+    subtitle: "Masuk untuk memindai tiket QR, melihat status Golden Ticket, dan mencatat kunjungan warga.",
+  });
+
+  useEffect(() => {
+    setBranding(getPortalBranding());
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -58,10 +88,10 @@ function LoginFormContent() {
           Gerbang Warga
         </span>
         <h1 className="mt-2 font-display text-2xl font-extrabold text-[#111111]">
-          Login Petugas
+          {branding.title}
         </h1>
         <p className="mt-1.5 text-base font-medium text-[#111111]/80">
-          Masuk untuk memindai tiket QR, melihat status Golden Ticket, dan mencatat kunjungan warga.
+          {branding.subtitle}
         </p>
 
         {errorMsg && (

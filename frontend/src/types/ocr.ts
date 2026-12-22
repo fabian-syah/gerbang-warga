@@ -269,6 +269,8 @@ export interface WargaDetailResponse {
   banned_at: string | null;
   ban_match: BanMatch | null;
   duplicate_face_match: DuplicateFaceMatch | null;
+  checked_in_today?: boolean;
+  last_checkin_today_at?: string | null;
   checked_in_today_at: string | null;
   created_at: string;
   total_kunjungan: number;

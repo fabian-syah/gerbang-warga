@@ -81,7 +81,13 @@ function PetugasDashboardContent() {
   useEffect(() => {
     setToken("cookie");
     getPetugasMe()
-      .then((me) => setSession(me))
+      .then((me) => {
+        if (me.role !== "petugas") {
+          router.replace("/petugas/login?next=/petugas");
+          return;
+        }
+        setSession(me);
+      })
       .catch(() => {
         router.replace("/petugas/login?next=/petugas");
       })
@@ -191,6 +197,14 @@ function PetugasDashboardContent() {
       setShowBanPopup(true);
       return;
     }
+    if (status === "diterima" && isCheckedInToday) {
+      setErrorMsg(
+        lastCheckinTodayAt
+          ? `Warga sudah check-in hari ini pukul ${formatJamWib(lastCheckinTodayAt)} WIB. Check-in ulang baru bisa setelah pukul 00.00 WIB (ganti hari).`
+          : "Warga sudah check-in hari ini. Check-in ulang baru bisa setelah pukul 00.00 WIB."
+      );
+      return;
+    }
     setErrorMsg(null);
     setSuccessMsg(null);
     setBusy(true);
@@ -298,7 +312,23 @@ function PetugasDashboardContent() {
 
   const bio = warga?.biodata ?? {};
   const banMatch = warga?.ban_match ?? null;
-  const isCheckinLocked = Boolean(banMatch);
+  const lastCheckinTodayAt = warga?.last_checkin_today_at ?? warga?.checked_in_today_at ?? null;
+  const isCheckedInToday = Boolean(warga?.checked_in_today || lastCheckinTodayAt);
+  const isCheckinLocked = Boolean(banMatch) || isCheckedInToday;
+
+  const formatJamWib = (iso: string | null): string => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d
+      .toLocaleTimeString("id-ID", {
+        timeZone: "Asia/Jakarta",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+      .replace(":", ".");
+  };
 
   return (
     <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-6 sm:px-6 sm:py-10">
@@ -834,6 +864,17 @@ function PetugasDashboardContent() {
                 className="mt-1.5 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
               />
 
+              {isCheckedInToday && !banMatch && (
+                <div
+                  role="alert"
+                  className="mt-3 rounded-[10px] border-[3px] border-[#111111] bg-[#FFC700] px-4 py-3 text-base font-extrabold text-[#111111]"
+                >
+                  Sudah check-in hari ini
+                  {lastCheckinTodayAt ? ` pukul ${formatJamWib(lastCheckinTodayAt)} WIB` : ""} —
+                  check-in ulang setelah 00.00 WIB.
+                </div>
+              )}
+
               {errorMsg && (
                 <div
                   role="alert"
@@ -850,7 +891,11 @@ function PetugasDashboardContent() {
                   onClick={() => void handleAction("diterima")}
                   className="min-h-[56px] rounded-lg bg-[#2FD27A] px-4 py-3 text-base font-semibold text-[#111111] hover:opacity-90 disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B]"
                 >
-                  {isCheckinLocked ? "Check-in Dikunci" : "Izinkan Masuk (Check-in)"}
+                  {banMatch
+                    ? "Check-in Dikunci"
+                    : isCheckedInToday
+                      ? "Sudah Check-in Hari Ini"
+                      : "Izinkan Masuk (Check-in)"}
                 </button>
                 <button
                   type="button"

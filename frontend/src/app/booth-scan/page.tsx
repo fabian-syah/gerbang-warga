@@ -1,7 +1,6 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -55,9 +54,8 @@ export default function BoothScanPage() {
   useEffect(() => {
     getPetugasMe()
       .then((me) => {
-        if (me.role !== "booth" && me.role !== "admin") {
-          setErrorMsg("Akses halaman ini khusus akun Booth atau Admin.");
-          setSession(null);
+        if (me.role !== "booth") {
+          router.replace(loginPath());
           return;
         }
         setSession(me);
@@ -219,14 +217,6 @@ export default function BoothScanPage() {
               </h1>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {session.role === "admin" && (
-                <Link
-                  href="/admin"
-                  className="nb-btn inline-flex min-h-[44px] items-center bg-[#FFF6E0] px-3 text-sm font-extrabold text-[#111111]"
-                >
-                  Admin
-                </Link>
-              )}
               <button
                 type="button"
                 onClick={() => void handleLogout()}
