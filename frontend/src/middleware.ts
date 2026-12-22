@@ -32,6 +32,7 @@ export function middleware(req: NextRequest) {
       return NextResponse.rewrite(url);
     }
     if (
+      pathname.startsWith("/dewasa") ||
       pathname.startsWith("/cek-qr") ||
       pathname.startsWith("/petugas") ||
       pathname.startsWith("/admin") ||
@@ -49,7 +50,11 @@ export function middleware(req: NextRequest) {
       url.pathname = "/petugas";
       return NextResponse.rewrite(url);
     }
-    if (pathname.startsWith("/admin") || pathname.startsWith("/booth")) {
+    if (
+      pathname.startsWith("/admin") ||
+      pathname.startsWith("/booth") ||
+      pathname.startsWith("/dewasa")
+    ) {
       return new NextResponse("Not Found", { status: 404 });
     }
     return NextResponse.next();
@@ -62,7 +67,7 @@ export function middleware(req: NextRequest) {
       url.pathname = "/admin";
       return NextResponse.rewrite(url);
     }
-    if (pathname.startsWith("/booth")) {
+    if (pathname.startsWith("/booth") || pathname.startsWith("/dewasa")) {
       return new NextResponse("Not Found", { status: 404 });
     }
     return NextResponse.next();
@@ -75,15 +80,21 @@ export function middleware(req: NextRequest) {
       url.pathname = "/booth-scan";
       return NextResponse.rewrite(url);
     }
-    if (pathname.startsWith("/admin")) {
+    if (pathname.startsWith("/admin") || pathname.startsWith("/dewasa")) {
       return new NextResponse("Not Found", { status: 404 });
     }
     return NextResponse.next();
   }
 
-  // 5. cekwarga.my.id / www.cekwarga.my.id -> adult KTP registration + /cek-qr
+  // 5. cekwarga.my.id / www.cekwarga.my.id -> adult KTP registration + /cek-qr ONLY
   if (host === "cekwarga.my.id" || host === "www.cekwarga.my.id") {
+    if (pathname === "/") {
+      const url = req.nextUrl.clone();
+      url.pathname = "/dewasa";
+      return NextResponse.rewrite(url);
+    }
     if (
+      pathname.startsWith("/anak") ||
       pathname.startsWith("/petugas") ||
       pathname.startsWith("/admin") ||
       pathname.startsWith("/booth")
