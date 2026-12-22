@@ -731,8 +731,17 @@ function PetugasDashboardContent() {
               <div className="flex-1 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-2xl font-bold text-[#111111]">{warga.nama}</h2>
-                    <p className="font-mono text-base font-semibold text-[#111111]">{warga.nik}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-2xl font-bold text-[#111111]">{warga.nama}</h2>
+                      {warga.kind === "anak" && (
+                        <span className="inline-flex items-center rounded border-2 border-[#111111] bg-[#4D7CFF] px-2.5 py-0.5 text-xs font-extrabold uppercase text-white">
+                          ANAK (1–17 Tahun)
+                        </span>
+                      )}
+                    </div>
+                    {warga.kind !== "anak" && warga.nik && (
+                      <p className="font-mono text-base font-semibold text-[#111111]">{warga.nik}</p>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {warga.qr_token && (
@@ -752,20 +761,48 @@ function PetugasDashboardContent() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 text-base sm:grid-cols-2">
-                  <InfoRow
-                    label="TTL"
-                    value={[bio.tempat_lahir, bio.tanggal_lahir].filter(Boolean).join(", ") || "-"}
-                  />
-                  <InfoRow label="Jenis Kelamin" value={bio.jenis_kelamin || "-"} />
-                  <InfoRow label="Alamat" value={bio.alamat || "-"} />
-                  <InfoRow label="RT / RW" value={bio.rt_rw || "-"} mono />
-                  <InfoRow label="Kel / Desa" value={bio.kel_desa || "-"} />
-                  <InfoRow label="Kecamatan" value={bio.kecamatan || "-"} />
-                  <InfoRow label="Agama" value={bio.agama || "-"} />
-                  <InfoRow label="Status" value={bio.status_perkawinan || "-"} />
-                  <InfoRow label="Pekerjaan" value={bio.pekerjaan || "-"} />
-                </div>
+                {warga.kind === "anak" ? (
+                  <div className="grid grid-cols-1 gap-2 text-base sm:grid-cols-2">
+                    <InfoRow label="Kategori" value="Anak (Tanpa KTP / NIK)" />
+                    <InfoRow
+                      label="Usia"
+                      value={
+                        (warga.age_years ?? warga.usia) != null
+                          ? `${warga.age_years ?? warga.usia} tahun`
+                          : "-"
+                      }
+                    />
+                    <InfoRow
+                      label="Orang Tua / Wali"
+                      value={warga.guardian_name?.trim() || "Tidak diisi"}
+                    />
+                    {warga.created_at && (
+                      <InfoRow
+                        label="Tanggal Daftar"
+                        value={`${formatTanggalIndo(warga.created_at)} WIB`}
+                      />
+                    )}
+                    <InfoRow
+                      label="Status Verifikasi"
+                      value="Visual Manual (tanpa deteksi wajah)"
+                    />
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 text-base sm:grid-cols-2">
+                    <InfoRow
+                      label="TTL"
+                      value={[bio.tempat_lahir, bio.tanggal_lahir].filter(Boolean).join(", ") || "-"}
+                    />
+                    <InfoRow label="Jenis Kelamin" value={bio.jenis_kelamin || "-"} />
+                    <InfoRow label="Alamat" value={bio.alamat || "-"} />
+                    <InfoRow label="RT / RW" value={bio.rt_rw || "-"} mono />
+                    <InfoRow label="Kel / Desa" value={bio.kel_desa || "-"} />
+                    <InfoRow label="Kecamatan" value={bio.kecamatan || "-"} />
+                    <InfoRow label="Agama" value={bio.agama || "-"} />
+                    <InfoRow label="Status" value={bio.status_perkawinan || "-"} />
+                    <InfoRow label="Pekerjaan" value={bio.pekerjaan || "-"} />
+                  </div>
+                )}
               </div>
             </div>
 

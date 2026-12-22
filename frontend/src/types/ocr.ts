@@ -75,6 +75,8 @@ export interface BoothLookupResponse {
   id: string;
   kind: "dewasa" | "anak";
   age_years: number | null;
+  guardian_name?: string | null;
+  created_at?: string | null;
   nama: string;
   alamat_ringkas: string | null;
   rt_rw: string | null;

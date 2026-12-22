@@ -336,12 +336,31 @@ export default function BoothScanPage() {
                     {warga.nama}
                   </p>
 
-                  {warga.alamat_ringkas && (
-                    <p className="text-sm font-bold text-[#475569]">{warga.alamat_ringkas}</p>
-                  )}
+                  {warga.kind === "anak" ? (
+                    <div className="space-y-1 text-sm font-bold text-[#475569]">
+                      <p>
+                        Usia:{" "}
+                        <span className="text-[#111111]">
+                          {warga.age_years != null ? `${warga.age_years} tahun` : "-"}
+                        </span>
+                      </p>
+                      <p>
+                        Orang Tua / Wali:{" "}
+                        <span className="text-[#111111]">
+                          {warga.guardian_name?.trim() || "Tidak diisi"}
+                        </span>
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {warga.alamat_ringkas && (
+                        <p className="text-sm font-bold text-[#475569]">{warga.alamat_ringkas}</p>
+                      )}
 
-                  {!warga.alamat_ringkas && warga.rt_rw && (
-                    <p className="text-sm font-bold text-[#475569]">RT/RW {warga.rt_rw}</p>
+                      {!warga.alamat_ringkas && warga.rt_rw && (
+                        <p className="text-sm font-bold text-[#475569]">RT/RW {warga.rt_rw}</p>
+                      )}
+                    </>
                   )}
 
                   <p className="font-mono text-xs font-bold text-[#64748B]">

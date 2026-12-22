@@ -1400,9 +1400,10 @@ pub(crate) async fn booth_lookup_warga(
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, kind, age_years, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+            "SELECT id, kind, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
                     golden_ticket, golden_ticket_at, golden_ticket_by, \
-                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name \
+                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name, \
+                    created_at \
              FROM residents WHERE id = $1 OR qr_token = $2",
         )
         .bind(uuid_val)
@@ -1413,9 +1414,10 @@ pub(crate) async fn booth_lookup_warga(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses pencarian"))?;
         sqlx::query(
-            "SELECT id, kind, age_years, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+            "SELECT id, kind, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
                     golden_ticket, golden_ticket_at, golden_ticket_by, \
-                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name \
+                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name, \
+                    created_at \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
         )
         .bind(&nik_hash)
@@ -1423,9 +1425,10 @@ pub(crate) async fn booth_lookup_warga(
         .await
     } else {
         sqlx::query(
-            "SELECT id, kind, age_years, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+            "SELECT id, kind, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
                     golden_ticket, golden_ticket_at, golden_ticket_by, \
-                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name \
+                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name, \
+                    created_at \
              FROM residents WHERE qr_token = $1",
         )
         .bind(key)
@@ -1442,6 +1445,7 @@ pub(crate) async fn booth_lookup_warga(
     let warga_id: Uuid = row.get("id");
     let kind: String = row.get("kind");
     let age_years: Option<i16> = row.get("age_years");
+    let guardian_name_enc: Option<Vec<u8>> = row.get("guardian_name_enc");
     let nama_enc: Vec<u8> = row.get("nama_enc");
     let payload_enc: Vec<u8> = row.get("payload_enc");
     let face_enc: Option<Vec<u8>> = row.get("face_enc");
@@ -1453,6 +1457,13 @@ pub(crate) async fn booth_lookup_warga(
     let golden_ticket_by_name: Option<String> = row.get("golden_ticket_by_name");
     let golden_ticket_by_role: Option<String> = row.get("golden_ticket_by_role");
     let golden_ticket_booth_name: Option<String> = row.get("golden_ticket_booth_name");
+    let created_at: DateTime<Utc> = row.get("created_at");
+
+    let guardian_name: Option<String> = guardian_name_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
         .ok()
@@ -1527,6 +1538,8 @@ pub(crate) async fn booth_lookup_warga(
         "id": warga_id,
         "kind": kind,
         "age_years": age_years,
+        "guardian_name": guardian_name,
+        "created_at": created_at,
         "nama": nama,
         "alamat_ringkas": alamat_ringkas,
         "rt_rw": rt_rw,
