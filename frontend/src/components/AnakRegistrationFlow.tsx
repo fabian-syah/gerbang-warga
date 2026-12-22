@@ -225,12 +225,12 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
 
           <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4">
             <p className="mb-2 text-sm font-semibold text-[#111111]/80">
-              Wajib 1 wajah menghadap kamera di tempat terang. Tanpa gerakan kepala.
+              Pastikan wajah anak terlihat jelas di tempat terang. Tanpa gerakan kepala.
             </p>
             <LiveFaceCamera
               value={facePhoto}
               onChange={(dataUrl) => setFacePhoto(dataUrl)}
-              label="Selfie Wajah Anak *"
+              label="Selfie Wajah Anak"
               defaultFacing="user"
               requireLiveness={false}
             />

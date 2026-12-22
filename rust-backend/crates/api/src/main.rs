@@ -67,6 +67,7 @@ pub(crate) struct AppState {
     rate_nik_per_min: i64,
     face_match_threshold: f32,
     require_head_turn: bool,
+    require_face_detection: bool,
     retention_days: i64,
     cookie_secure: bool,
     allow_query_token: bool,
@@ -615,8 +616,9 @@ async fn insert_resident_inner(
                     .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
                 let emb_arc = Arc::clone(embedder);
                 let data_owned = trimmed.to_string();
+                let require_det = state.require_face_detection;
                 let res = tokio::task::spawn_blocking(move || {
-                    emb_arc.validate_and_embed_data_url(&data_owned, true)
+                    emb_arc.validate_and_embed_data_url(&data_owned, require_det)
                 })
                 .await
                 .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses wajah"))?;
@@ -628,11 +630,17 @@ async fn insert_resident_inner(
                         }
                     }
                     Err(err) => {
-                        return Err(api_error_coded(
-                            StatusCode::BAD_REQUEST,
-                            "FACE_VALIDATION_FAILED",
-                            err.to_string(),
-                        ));
+                        if require_det {
+                            return Err(api_error_coded(
+                                StatusCode::BAD_REQUEST,
+                                "FACE_VALIDATION_FAILED",
+                                err.to_string(),
+                            ));
+                        }
+                        warn!("Validasi wajah dewasa dilewati (REQUIRE_FACE_DETECTION=false): {}", err);
+                        if let Some(thumb) = thumbnail_from_data_url(trimmed) {
+                            face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+                        }
                     }
                 }
             } else if let Some(thumb) = thumbnail_from_data_url(trimmed) {
@@ -846,8 +854,9 @@ async fn insert_anak_inner(
             .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
         let emb_arc = Arc::clone(embedder);
         let data_owned = trimmed_face.to_string();
+        let require_det = state.require_face_detection;
         let res = tokio::task::spawn_blocking(move || {
-            emb_arc.validate_and_embed_data_url(&data_owned, true)
+            emb_arc.validate_and_embed_data_url(&data_owned, require_det)
         })
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses wajah"))?;
@@ -860,11 +869,17 @@ async fn insert_anak_inner(
                 }
             }
             Err(err) => {
-                return Err(api_error_coded(
-                    StatusCode::BAD_REQUEST,
-                    "FACE_VALIDATION_FAILED",
-                    err.to_string(),
-                ));
+                if require_det {
+                    return Err(api_error_coded(
+                        StatusCode::BAD_REQUEST,
+                        "FACE_VALIDATION_FAILED",
+                        err.to_string(),
+                    ));
+                }
+                warn!("Validasi wajah anak dilewati (REQUIRE_FACE_DETECTION=false): {}", err);
+                if let Some(thumb) = thumbnail_from_data_url(trimmed_face) {
+                    face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+                }
             }
         }
     } else if let Some(thumb) = thumbnail_from_data_url(trimmed_face) {
@@ -2277,6 +2292,14 @@ async fn main() -> anyhow::Result<()> {
             .as_str(),
         "1" | "true" | "yes"
     );
+    let require_face_detection = matches!(
+        std::env::var("REQUIRE_FACE_DETECTION")
+            .unwrap_or_else(|_| "false".into())
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
     let retention_days: i64 = std::env::var("RETENTION_DAYS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -2368,6 +2391,7 @@ async fn main() -> anyhow::Result<()> {
         rate_nik_per_min,
         face_match_threshold,
         require_head_turn,
+        require_face_detection,
         retention_days,
         cookie_secure,
         allow_query_token,

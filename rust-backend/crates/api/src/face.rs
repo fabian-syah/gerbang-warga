@@ -9,7 +9,7 @@ use ort::{
 
 const MIN_FACE_SIDE_PX: u32 = 48;
 const MIN_BLUR_VARIANCE: f32 = 18.0;
-const DET_SCORE_THRESHOLD: f32 = 0.50;
+const DET_SCORE_THRESHOLD: f32 = 0.45;
 
 #[derive(Debug, Clone)]
 pub struct DetectedFace {
@@ -151,16 +151,23 @@ impl FaceEmbedder {
         }
 
         let Ok(tensor) = Tensor::from_array(([1usize, 3, det_size as usize, det_size as usize], input)) else {
+            tracing::warn!("YuNet: gagal membuat tensor input");
             return Vec::new();
         };
         let Ok(mut sess) = det_mutex.lock() else {
+            tracing::warn!("YuNet: mutex session poisoned");
             return Vec::new();
         };
-        let Ok(outputs) = sess.run(ort::inputs![tensor]) else {
-            return Vec::new();
+        let outputs = match sess.run(ort::inputs![tensor]) {
+            Ok(out) => out,
+            Err(err) => {
+                tracing::warn!("YuNet inference gagal: {}", err);
+                return Vec::new();
+            }
         };
 
         if outputs.len() < 9 {
+            tracing::warn!("YuNet: jumlah output tidak sesuai ({})", outputs.len());
             return Vec::new();
         }
 
