@@ -2,27 +2,47 @@
 
 :root {
   color-scheme: light;
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --nb-cream: #fff6e0;
+  --nb-ink: #111111;
+  --nb-gold: #ffc700;
+  --nb-red: #ff4d4d;
+  --nb-blue: #4d7cff;
+  --nb-green: #2fd27a;
+  --nb-white: #ffffff;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-cream: var(--nb-cream);
+  --color-ink: var(--nb-ink);
+  --color-gold: var(--nb-gold);
+  --color-danger: var(--nb-red);
+  --color-info: var(--nb-blue);
+  --color-success: var(--nb-green);
+  --color-surface: var(--nb-white);
+
+  --color-background: var(--nb-cream);
+  --color-foreground: var(--nb-ink);
+
+  --font-sans: var(--font-lexend), Arial, sans-serif;
+  --font-display: var(--font-lexend), Arial, sans-serif;
+  --font-mono: var(--font-space-mono), ui-monospace, monospace;
+
+  --shadow-nb: 4px 4px 0 #111111;
+  --shadow-nb-lg: 6px 6px 0 #111111;
+  --radius-nb: 12px;
 }
 
 body {
-  background: #f8fafc;
-  color: #0f172a;
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--nb-cream);
+  color: var(--nb-ink);
+  font-family: var(--font-lexend), Arial, sans-serif;
+  font-size: 16px;
 }
 
 input,
 select,
 textarea {
-  color: #0f172a;
+  color: #111111;
   background-color: #ffffff;
 }
 
@@ -30,4 +50,45 @@ input::placeholder,
 textarea::placeholder {
   color: #64748b;
   opacity: 1;
+}
+
+.nb-card {
+  border: 3px solid #111111;
+  border-radius: 12px;
+  background-color: #ffffff;
+  box-shadow: 4px 4px 0 #111111;
+}
+
+.nb-btn {
+  border: 3px solid #111111;
+  border-radius: 12px;
+  box-shadow: 4px 4px 0 #111111;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.nb-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 6px 6px 0 #111111;
+}
+
+.nb-btn:active:not(:disabled) {
+  transform: translate(3px, 3px);
+  box-shadow: none;
+}
+
+.nb-input {
+  min-height: 48px;
+  border: 3px solid #111111;
+  border-radius: 12px;
+  background-color: #ffffff;
+  color: #111111;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nb-btn,
+  .nb-btn:hover,
+  .nb-btn:active {
+    transition: none;
+    transform: none;
+  }
 }

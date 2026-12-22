@@ -376,9 +376,9 @@ export default function AdminDashboardPage() {
   if (!session) return null;
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] px-4 py-6 sm:px-6 sm:py-10">
+    <main className="min-h-screen bg-[#FFF6E0] px-4 py-6 sm:px-6 sm:py-10">
       <div className="mx-auto w-full max-w-6xl space-y-6">
-        <header className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+        <header className="nb-card bg-white p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">

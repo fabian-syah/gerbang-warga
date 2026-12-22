@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -19,7 +20,10 @@ import {
 } from "@/lib/api";
 import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { LiveFaceCamera } from "@/components/LiveFaceCamera";
-import { QrScannerPanel } from "@/components/QrScannerPanel";
+const QrScannerPanel = dynamic(
+  () => import("@/components/QrScannerPanel").then((m) => m.QrScannerPanel),
+  { ssr: false }
+);
 import { downloadQrPng } from "@/lib/qr";
 import type { MyWargaItem, PetugasSession, WargaDetailResponse } from "@/types/ocr";
 
@@ -303,9 +307,9 @@ function PetugasDashboardContent() {
   const isCheckinLocked = Boolean(banMatch);
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] px-4 py-6 sm:px-6 sm:py-10">
+    <main className="min-h-screen bg-[#FFF6E0] px-4 py-6 sm:px-6 sm:py-10">
       <div className="mx-auto w-full max-w-4xl space-y-6">
-        <header className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+        <header className="nb-card bg-white p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
@@ -339,10 +343,22 @@ function PetugasDashboardContent() {
                 </Link>
               )}
               <Link
-                href="/petugas/daftar"
-                className="inline-flex min-h-[48px] items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-base font-semibold text-white hover:bg-[#047857]"
+                href="/booth"
+                className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111]"
               >
-                Daftarkan Warga Baru
+                Mode Booth
+              </Link>
+              <Link
+                href="/petugas/daftar"
+                className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#2FD27A] px-4 py-2 text-base font-extrabold text-[#111111]"
+              >
+                Daftarkan Dewasa
+              </Link>
+              <Link
+                href="/petugas/daftar-anak"
+                className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#4D7CFF] px-4 py-2 text-base font-extrabold text-white"
+              >
+                Daftarkan Anak
               </Link>
               <button
                 type="button"
