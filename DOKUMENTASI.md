@@ -373,3 +373,28 @@ npm run build
 | `booth.cekwarga.my.id` | `/` → `/booth-scan` (scanner QR ringkas memakai API scan petugas & checklist `golden_ticket`) | `/admin*` |
 
 - **Privasi publik:** Tombol/link **Login Petugas** telah dihapus dari seluruh halaman publik (`/`, `KtpRegistrationFlow`, `/anak`, `/cek-qr`).
+
+---
+
+## 11. Hardening Keamanan v2 (`feat/v2-hardening`)
+
+- **Auth Cookie HttpOnly (Host-Only):**
+  - Sesi petugas/admin disimpan via `Set-Cookie: gw_petugas_token=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200[; Secure]` (**tanpa `Domain=`**, sehingga host-only per subdomain).
+  - Frontend **tidak lagi** menyimpan token di `localStorage`, `document.cookie`, atau mengirim `?token=` di `EventSource`.
+  - Dukungan `?token=` pada SSE dimatikan secara default (`ALLOW_QUERY_TOKEN=false`).
+  - `TraceLayer` hanya mencatat `method` dan `path` (tidak pernah mencatat query string).
+- **Relative `/api` di Produksi:**
+  - `NEXT_PUBLIC_API_URL=""` (gunakan `?? ""` di `frontend/src/lib/api.ts`, bukan `|| "http://localhost"`).
+  - Jika di server VPS masih ada `.env.local` / `.env.production` dengan `NEXT_PUBLIC_API_URL` absolut, hapus/ubah menjadi kosong sebelum `npm run build`.
+- **CSRF Antar-Subdomain:**
+  - Middleware `csrf_origin_check` memverifikasi header `Origin` untuk semua request non-`GET`/`HEAD`/`OPTIONS` terhadap allowlist `ALLOWED_ORIGINS` (`403 Forbidden` jika tidak cocok).
+- **Login Progressive Backoff (Tanpa Hard-Lock):**
+  - Cooldown progresif per `(username, ip)` (`0, 0, 0, 2, 5, 10, 30, 60` detik) mengembalikan `429 Too Many Requests` + header `Retry-After` (tanpa menahan slot Tokio dengan `sleep`).
+  - Hash dummy precomputed (`dummy_password_hash`) tetap dijalankan saat username tidak ditemukan untuk menyamakan waktu respons.
+  - Peringatan `tracing::warn!` saat startup jika password default masih dipakai (tanpa mencatat nilai password).
+- **Trusted Proxy IP:**
+  - `X-Forwarded-For` / `X-Real-IP` hanya dipercaya jika peer TCP berada di `TRUSTED_PROXY_CIDRS`; IP diambil paling kanan yang bukan proxy tepercaya.
+- **Docker Compose & Nginx:**
+  - `postgres`, `pgbouncer`, dan `redis` tidak mem-publish port ke host; `api` hanya bind `127.0.0.1:8088:8080`.
+  - `nginx-subdomains.conf.example` memakai allowlist presisi per subdomain, blok `/metrics` dan `/readyz` (`404`), dan `limit_req` untuk upload/login.
+- **CI Workflow:** `.github/workflows/ci.yml` menjalankan `cargo fmt --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`, serta `npm ci`, `npx tsc --noEmit`, dan `npm run build` (`NEXT_PUBLIC_API_URL=""`).

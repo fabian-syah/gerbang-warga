@@ -3,17 +3,18 @@ mod face;
 
 use std::{
     convert::Infallible,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
 
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
-        IntoResponse, Json,
+        IntoResponse, Json, Response,
     },
     routing::{delete, get, post, put},
     Router,
@@ -37,7 +38,7 @@ use tokio::signal;
 use std::sync::atomic::{AtomicI64, Ordering};
 use tower_http::{
     compression::CompressionLayer,
-    cors::CorsLayer,
+    cors::{AllowOrigin, CorsLayer},
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
@@ -67,6 +68,11 @@ pub(crate) struct AppState {
     face_match_threshold: f32,
     require_head_turn: bool,
     retention_days: i64,
+    cookie_secure: bool,
+    allow_query_token: bool,
+    allowed_origins: Arc<Vec<String>>,
+    trusted_proxy_cidrs: Arc<Vec<(IpAddr, u8)>>,
+    dummy_password_hash: String,
     face_embedder: Option<Arc<FaceEmbedder>>,
     face_semaphore: Arc<tokio::sync::Semaphore>,
     embedding_cache: Arc<tokio::sync::RwLock<Vec<CachedEmbedding>>>,
@@ -196,18 +202,133 @@ pub(crate) struct PetugasSession {
     pub(crate) role: String,
 }
 
+fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((ip_str, prefix_str)) = trimmed.split_once('/') {
+        let ip: IpAddr = ip_str.trim().parse().ok()?;
+        let prefix: u8 = prefix_str.trim().parse().ok()?;
+        let max = match ip {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if prefix <= max {
+            Some((ip, prefix))
+        } else {
+            None
+        }
+    } else {
+        let ip: IpAddr = trimmed.parse().ok()?;
+        let prefix = match ip {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        Some((ip, prefix))
+    }
+}
+
+fn ip_in_cidr(ip: IpAddr, net: IpAddr, prefix: u8) -> bool {
+    match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX << (32 - prefix);
+            (u32::from(a) & mask) == (u32::from(b) & mask)
+        }
+        (IpAddr::V6(a), IpAddr::V6(b)) => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX << (128 - prefix);
+            (u128::from(a) & mask) == (u128::from(b) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn is_trusted_proxy(ip: IpAddr, cidrs: &[(IpAddr, u8)]) -> bool {
+    cidrs.iter().any(|&(net, prefix)| ip_in_cidr(ip, net, prefix))
+}
+
+fn extract_client_ip(peer_ip: IpAddr, headers: &HeaderMap, cidrs: &[(IpAddr, u8)]) -> IpAddr {
+    if !is_trusted_proxy(peer_ip, cidrs) {
+        return peer_ip;
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        for part in xff.rsplit(',') {
+            if let Ok(candidate) = part.trim().parse::<IpAddr>() {
+                if !is_trusted_proxy(candidate, cidrs) {
+                    return candidate;
+                }
+            }
+        }
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        if let Ok(candidate) = xri.trim().parse::<IpAddr>() {
+            return candidate;
+        }
+    }
+    peer_ip
+}
+
+fn build_session_cookie(token: &str, max_age_secs: u64, secure: bool) -> String {
+    if secure {
+        format!(
+            "gw_petugas_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}; Secure"
+        )
+    } else {
+        format!("gw_petugas_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}")
+    }
+}
+
+fn login_backoff_secs(fail_count: i64) -> u64 {
+    match fail_count {
+        0..=2 => 0,
+        3 => 2,
+        4 => 5,
+        5 => 10,
+        6 => 30,
+        _ => 60,
+    }
+}
+
+async fn csrf_origin_check(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method();
+    if method != Method::GET && method != Method::HEAD && method != Method::OPTIONS {
+        if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            let norm = origin.trim().trim_end_matches('/').to_lowercase();
+            let allowed = state
+                .allowed_origins
+                .iter()
+                .any(|o| o.trim_end_matches('/').to_lowercase() == norm);
+            if !allowed {
+                return api_error(StatusCode::FORBIDDEN, "Origin tidak diizinkan").into_response();
+            }
+        }
+    }
+    next.run(req).await
+}
+
 pub(crate) async fn require_petugas(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
-    let auth = headers
+    let auth_bearer = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let token = auth
-        .strip_prefix("Bearer ")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let token = auth_bearer
+        .or_else(|| extract_token_from_cookie(headers))
         .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Silakan login petugas terlebih dahulu"))?;
 
     let mut conn = state
@@ -222,7 +343,7 @@ pub(crate) async fn require_petugas(
     let raw = raw.ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Sesi habis, silakan login ulang"))?;
     let session: PetugasSession = serde_json::from_str(&raw)
         .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Sesi tidak valid"))?;
-    Ok((token.to_string(), session))
+    Ok((token, session))
 }
 
 pub(crate) async fn require_admin(
@@ -242,6 +363,7 @@ pub(crate) async fn require_admin(
 async fn create_ocr_job(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     state
@@ -249,7 +371,8 @@ async fn create_ocr_job(
         .with_label_values(&["POST", "/api/v1/ocr/jobs"])
         .inc();
 
-    let rl_key = format!("rl:ip:{}", addr.ip());
+    let client_ip = extract_client_ip(addr.ip(), &headers, &state.trusted_proxy_cidrs);
+    let rl_key = format!("rl:ip:{}", client_ip);
     check_rate_limit(&state, &rl_key, state.rate_ip_per_min).await?;
 
     let mut image_bytes: Option<Vec<u8>> = None;
@@ -933,10 +1056,13 @@ struct PetugasLoginReq {
 async fn petugas_login(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<PetugasLoginReq>,
-) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    let rl_key = format!("rl:petugas_login:{}", addr.ip());
-    check_rate_limit(&state, &rl_key, 20).await?;
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let client_ip = extract_client_ip(addr.ip(), &headers, &state.trusted_proxy_cidrs);
+    // Loose per-IP limit (safe for NAT/Wi-Fi venue)
+    let rl_ip_key = format!("rl:petugas_login_ip:{client_ip}");
+    check_rate_limit(&state, &rl_ip_key, 200).await?;
 
     let username = body.username.trim().to_lowercase();
     if username.is_empty() || body.password.is_empty() {
@@ -944,6 +1070,28 @@ async fn petugas_login(
             StatusCode::BAD_REQUEST,
             "Username dan password wajib diisi",
         ));
+    }
+
+    let mut conn = state
+        .redis
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Redis tidak tersedia"))?;
+
+    // Progressive backoff per (username, ip) without hard-locking the account
+    let fail_key = format!("rl:login_fail:{username}:{client_ip}");
+    let cd_key = format!("rl:login_cd:{username}:{client_ip}");
+    let cd_ttl: i64 = conn.ttl(&cd_key).await.unwrap_or(-2);
+    if cd_ttl > 0 {
+        let mut resp = api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Terlalu banyak percobaan login gagal. Coba lagi dalam {cd_ttl} detik."),
+        )
+        .into_response();
+        if let Ok(hv) = HeaderValue::from_str(&cd_ttl.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, hv);
+        }
+        return Ok(resp);
     }
 
     let row = sqlx::query("SELECT id, username, password_hash, nama, role FROM petugas WHERE username = $1")
@@ -955,20 +1103,38 @@ async fn petugas_login(
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa akun")
         })?;
 
-    let row = row.ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Username atau password salah"))?;
-    let stored_hash: String = row.get("password_hash");
+    // Always run hash computation even if user does not exist (timing equalization)
     let computed_hash = to_hex(
         &hash_nik(&body.password, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal verifikasi password"))?,
     );
 
-    if stored_hash != computed_hash {
+    let (stored_hash, row_opt) = match row {
+        Some(r) => {
+            let h: String = r.get("password_hash");
+            (h, Some(r))
+        }
+        None => (state.dummy_password_hash.clone(), None),
+    };
+
+    let matched = row_opt.is_some() && stored_hash == computed_hash;
+    if !matched {
+        let fails: i64 = conn.incr(&fail_key, 1).await.unwrap_or(1);
+        let _: Result<bool, _> = conn.expire(&fail_key, 900).await;
+        let delay = login_backoff_secs(fails);
+        if delay > 0 {
+            let _: Result<(), _> = conn.set_ex(&cd_key, "1", delay).await;
+        }
         return Err(api_error(
             StatusCode::UNAUTHORIZED,
             "Username atau password salah",
         ));
     }
 
+    let _: Result<usize, _> = conn.del(&fail_key).await;
+    let _: Result<usize, _> = conn.del(&cd_key).await;
+
+    let row = row_opt.unwrap();
     let session = PetugasSession {
         id: row.get("id"),
         username: row.get("username"),
@@ -979,11 +1145,6 @@ async fn petugas_login(
     let sess_json = serde_json::to_string(&session)
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal membuat sesi"))?;
 
-    let mut conn = state
-        .redis
-        .get_multiplexed_async_connection()
-        .await
-        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Redis tidak tersedia"))?;
     let _: () = conn
         .set_ex(
             format!("petugas:sess:{token}"),
@@ -993,22 +1154,32 @@ async fn petugas_login(
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan sesi"))?;
 
-    Ok(Json(serde_json::json!({
-        "token": token,
+    let cookie = build_session_cookie(&token, PETUGAS_SESSION_TTL_SECS, state.cookie_secure);
+    let mut resp = Json(serde_json::json!({
         "petugas": session,
-    })))
+    }))
+    .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    Ok(resp)
 }
 
 async fn petugas_logout(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     if let Ok((token, _)) = require_petugas(&state, &headers).await {
         if let Ok(mut conn) = state.redis.get_multiplexed_async_connection().await {
             let _: Result<usize, _> = conn.del(format!("petugas:sess:{token}")).await;
         }
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let clear_cookie = build_session_cookie("", 0, state.cookie_secure);
+    let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+    if let Ok(hv) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    Ok(resp)
 }
 
 async fn petugas_me(
@@ -1695,8 +1866,14 @@ async fn stream_events(
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| query.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
         .or_else(|| extract_token_from_cookie(&headers))
+        .or_else(|| {
+            if state.allow_query_token {
+                query.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+            } else {
+                None
+            }
+        })
         .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Silakan login petugas terlebih dahulu"))?;
 
     let mut conn = state
@@ -1972,6 +2149,9 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
         .trim()
         .to_lowercase();
     let default_pass = std::env::var("PETUGAS_DEFAULT_PASS").unwrap_or_else(|_| "gerbang123".into());
+    if default_pass == "gerbang123" || default_pass == "change-me-petugas" || default_pass.len() < 8 {
+        warn!("PERINGATAN KEAMANAN: PETUGAS_DEFAULT_PASS masih memakai nilai default atau terlalu lemah! Segera ganti di .env.");
+    }
     let default_name =
         std::env::var("PETUGAS_DEFAULT_NAME").unwrap_or_else(|_| "Petugas Gerbang".into());
 
@@ -1993,6 +2173,9 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
         .trim()
         .to_lowercase();
     let admin_pass = std::env::var("ADMIN_PASSWORD").unwrap_or_else(|_| "admin123".into());
+    if admin_pass == "admin123" || admin_pass == "change-me-admin" || admin_pass.len() < 8 {
+        warn!("PERINGATAN KEAMANAN: ADMIN_PASSWORD masih memakai nilai default atau terlalu lemah! Segera ganti di .env.");
+    }
     let admin_name = std::env::var("ADMIN_NAME").unwrap_or_else(|_| "Administrator".into());
     let admin_pw_hash = to_hex(&hash_nik(&admin_pass, pepper)?);
     sqlx::query(
@@ -2101,6 +2284,39 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse().ok())
         .filter(|&d| d > 0)
         .unwrap_or(30);
+    let cookie_secure = matches!(
+        std::env::var("COOKIE_SECURE")
+            .unwrap_or_else(|_| "true".into())
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+    let allow_query_token = matches!(
+        std::env::var("ALLOW_QUERY_TOKEN")
+            .unwrap_or_else(|_| "false".into())
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+    let allowed_origins_raw = std::env::var("ALLOWED_ORIGINS").unwrap_or_else(|_| {
+        format!(
+            "{cors_origin},https://cekwarga.my.id,https://www.cekwarga.my.id,https://anak.cekwarga.my.id,https://petugas.cekwarga.my.id,https://admin.cekwarga.my.id,https://booth.cekwarga.my.id,http://localhost:3000"
+        )
+    });
+    let allowed_origins: Vec<String> = allowed_origins_raw
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let trusted_proxy_raw = std::env::var("TRUSTED_PROXY_CIDRS")
+        .unwrap_or_else(|_| "127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16".into());
+    let trusted_proxy_cidrs: Vec<(IpAddr, u8)> = trusted_proxy_raw
+        .split(',')
+        .filter_map(parse_cidr)
+        .collect();
+    let dummy_password_hash = to_hex(&hash_nik("dummy-timing-equalizer-v2", &pepper)?);
 
     let face_embedder = FaceEmbedder::from_env().map(Arc::new);
 
@@ -2155,6 +2371,11 @@ async fn main() -> anyhow::Result<()> {
         face_match_threshold,
         require_head_turn,
         retention_days,
+        cookie_secure,
+        allow_query_token,
+        allowed_origins: Arc::new(allowed_origins.clone()),
+        trusted_proxy_cidrs: Arc::new(trusted_proxy_cidrs),
+        dummy_password_hash,
         face_embedder,
         face_semaphore: Arc::new(tokio::sync::Semaphore::new(face_max_concurrency)),
         embedding_cache: Arc::new(tokio::sync::RwLock::new(initial_cache)),
@@ -2193,11 +2414,23 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    let cors_origins: Vec<HeaderValue> = allowed_origins
+        .iter()
+        .filter_map(|o| o.parse::<HeaderValue>().ok())
+        .collect();
     let cors = CorsLayer::new()
-        .allow_origin(cors_origin.parse::<HeaderValue>()?)
+        .allow_origin(AllowOrigin::list(cors_origins))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
         .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
         .allow_credentials(true);
+
+    let trace_layer = TraceLayer::new_for_http().make_span_with(|req: &Request| {
+        tracing::info_span!(
+            "http_request",
+            method = %req.method(),
+            path = %req.uri().path(),
+        )
+    });
 
     let app = Router::new()
         .route("/api/v1/config/public", get(public_config))
@@ -2245,11 +2478,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
+        .layer(middleware::from_fn_with_state(state.clone(), csrf_origin_check))
         .with_state(state)
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(TimeoutLayer::new(Duration::from_secs(15)))
-        .layer(TraceLayer::new_for_http())
+        .layer(trace_layer)
         .layer(cors);
 
     info!("API listening on {}", bind_addr);
@@ -2264,4 +2498,54 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn test_cidr_and_xff_rightmost_untrusted() {
+        let cidrs = vec![
+            parse_cidr("127.0.0.1/32").unwrap(),
+            parse_cidr("172.16.0.0/12").unwrap(),
+        ];
+        let mut headers = HeaderMap::new();
+        // Attacker spoofed "1.2.3.4", real client is "203.0.113.9", internal proxy is "172.18.0.5"
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 203.0.113.9, 172.18.0.5"),
+        );
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let resolved = extract_client_ip(peer, &headers, &cidrs);
+        assert_eq!(resolved, "203.0.113.9".parse::<IpAddr>().unwrap());
+
+        // Untrusted peer cannot spoof XFF
+        let untrusted_peer: IpAddr = "198.51.100.7".parse().unwrap();
+        assert_eq!(extract_client_ip(untrusted_peer, &headers, &cidrs), untrusted_peer);
+    }
+
+    #[test]
+    fn test_cookie_is_host_only() {
+        let c_prod = build_session_cookie("abc", 3600, true);
+        assert!(c_prod.contains("HttpOnly"));
+        assert!(c_prod.contains("SameSite=Lax"));
+        assert!(c_prod.contains("Path=/"));
+        assert!(c_prod.contains("Secure"));
+        assert!(!c_prod.contains("Domain="));
+
+        let c_dev = build_session_cookie("abc", 0, false);
+        assert!(!c_dev.contains("Secure"));
+        assert!(c_dev.contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn test_login_backoff_progression() {
+        assert_eq!(login_backoff_secs(1), 0);
+        assert_eq!(login_backoff_secs(2), 0);
+        assert_eq!(login_backoff_secs(3), 2);
+        assert_eq!(login_backoff_secs(4), 5);
+        assert_eq!(login_backoff_secs(7), 60);
+    }
 }

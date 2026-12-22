@@ -124,13 +124,8 @@ export default function AdminDashboardPage() {
   );
 
   useEffect(() => {
-    const saved = getPetugasToken();
-    if (!saved) {
-      router.replace("/petugas/login");
-      return;
-    }
-    setToken(saved);
-    getPetugasMe(saved)
+    setToken("cookie");
+    getPetugasMe()
       .then((me) => {
         if (me.role !== "admin") {
           router.replace("/petugas");
@@ -139,8 +134,7 @@ export default function AdminDashboardPage() {
         setSession(me);
       })
       .catch(() => {
-        clearPetugasToken();
-        router.replace("/petugas/login");
+        router.replace("/petugas/login?next=/admin");
       })
       .finally(() => setLoadingAuth(false));
   }, [router]);
@@ -205,7 +199,7 @@ export default function AdminDashboardPage() {
     void loadTabData(tab, token);
   }, [token, session, tab, loadTabData]);
 
-  const { isLive } = useRealtimeEvents(token && session ? token : null, handleRealtimeEvent);
+  const { isLive } = useRealtimeEvents(Boolean(session), handleRealtimeEvent);
 
   async function handleDrawUndian() {
     if (!token || drawing) return;

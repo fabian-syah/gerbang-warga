@@ -330,7 +330,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
           edited_fields: editedFields,
           liveness_challenge: livenessChallenge ?? undefined,
         },
-        mode === "petugas" ? getPetugasToken() : null
+        mode === "petugas" ? "cookie" : null
       );
       const qrImg = await QRCode.toDataURL(saved.qr_token, {
         width: 320,

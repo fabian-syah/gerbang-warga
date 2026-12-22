@@ -160,7 +160,7 @@ export interface AdminLogItem {
 }
 
 export interface PetugasLoginResponse {
-  token: string;
+  token?: string;
   petugas: PetugasSession;
 }
 

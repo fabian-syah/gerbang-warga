@@ -9,7 +9,7 @@ export interface RealtimeEventPayload {
 }
 
 export function useRealtimeEvents(
-  token: string | null,
+  enabled: boolean,
   onEvent: (event: RealtimeEventPayload) => void
 ): { isLive: boolean } {
   const [isLive, setIsLive] = useState(false);
@@ -20,7 +20,7 @@ export function useRealtimeEvents(
   }, [onEvent]);
 
   useEffect(() => {
-    if (!token) {
+    if (!enabled) {
       setIsLive(false);
       return;
     }
@@ -31,8 +31,8 @@ export function useRealtimeEvents(
     let retryDelay = 1500;
 
     function connect() {
-      if (closed || !token) return;
-      const url = `${API_BASE_URL}/api/v1/events/stream?token=${encodeURIComponent(token)}`;
+      if (closed || !enabled) return;
+      const url = `${API_BASE_URL}/api/v1/events/stream`;
       try {
         es = new EventSource(url, { withCredentials: true });
       } catch {
@@ -81,7 +81,7 @@ export function useRealtimeEvents(
       if (reconnectTimer) clearTimeout(reconnectTimer);
       es?.close();
     };
-  }, [token]);
+  }, [enabled]);
 
   return { isLive };
 }

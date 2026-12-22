@@ -1,21 +1,94 @@
-# Nginx multi-subdomain routing for Gerbang Warga (1 Next.js app + 1 Rust API)
-# Adjust ssl_certificate paths after running certbot for each subdomain.
+# Nginx multi-subdomain config (hardened) for Gerbang Warga
+#
+# 1) Create /etc/nginx/conf.d/ratelimit.conf (inside http {} context):
+#
+#    limit_req_zone $binary_remote_addr zone=gw_upload:10m rate=10r/s;
+#    limit_req_zone $binary_remote_addr zone=gw_login:10m  rate=20r/m;
+#
+# 2) If behind Cloudflare, add set_real_ip_from <CF_CIDR>; and real_ip_header CF-Connecting-IP;
+#    in /etc/nginx/conf.d/cloudflare-realip.conf (do NOT trust spoofed headers from direct clients).
+#
+# 3) Run `sudo nginx -t && sudo systemctl reload nginx`, then enable HTTPS via certbot.
 
-# 1. cekwarga.my.id & www.cekwarga.my.id (Adult KTP registration + /cek-qr)
+# 1. cekwarga.my.id & www.cekwarga.my.id (Adult KTP registration + /cek-qr ONLY)
 server {
     listen 80;
     server_name cekwarga.my.id www.cekwarga.my.id;
     client_max_body_size 32M;
 
-    location /api/ {
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+    }
+
+    location = /metrics { return 404; }
+    location = /readyz  { return 404; }
+
+    location = /api/v1/ocr/jobs {
+        limit_req zone=gw_upload burst=20 nodelay;
         proxy_pass http://127.0.0.1:8088;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 60s;
     }
+
+    location /api/v1/ocr/ {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /api/v1/warga/daftar {
+        limit_req zone=gw_upload burst=20 nodelay;
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /api/v1/residents {
+        limit_req zone=gw_upload burst=20 nodelay;
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/v1/warga/qr-by-nik/ {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /api/v1/config/public {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/ { return 404; }
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -24,24 +97,46 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 
-# 2. anak.cekwarga.my.id (Child registration without KTP/NIK)
+# 2. anak.cekwarga.my.id (Child registration ONLY)
 server {
     listen 80;
     server_name anak.cekwarga.my.id;
     client_max_body_size 32M;
 
-    location /api/ {
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+    }
+
+    location = /metrics { return 404; }
+    location = /readyz  { return 404; }
+
+    location = /api/v1/warga/anak/daftar {
+        limit_req zone=gw_upload burst=20 nodelay;
         proxy_pass http://127.0.0.1:8088;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_read_timeout 60s;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
+
+    location = /api/v1/config/public {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/ { return 404; }
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -50,53 +145,23 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 
-# 3. petugas.cekwarga.my.id (Petugas dashboard & QR scanner + SSE)
+# 3. petugas.cekwarga.my.id (Petugas scanner + SSE, NO /api/v1/admin/)
 server {
     listen 80;
     server_name petugas.cekwarga.my.id;
     client_max_body_size 32M;
 
-    location = /api/v1/events/stream {
+    location = /healthz {
         proxy_pass http://127.0.0.1:8088;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
         proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_buffering off;
-        proxy_cache off;
-        gzip off;
-        proxy_read_timeout 3600s;
     }
 
-    location /api/ {
-        proxy_pass http://127.0.0.1:8088;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_read_timeout 60s;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    }
-}
-
-# 4. admin.cekwarga.my.id (Admin RBAC dashboard + Undian + Golden Ticket checklist + SSE)
-server {
-    listen 80;
-    server_name admin.cekwarga.my.id;
-    client_max_body_size 32M;
+    location = /metrics { return 404; }
+    location = /readyz  { return 404; }
 
     location = /api/v1/events/stream {
         proxy_pass http://127.0.0.1:8088;
@@ -105,21 +170,57 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
         proxy_cache off;
         gzip off;
         proxy_read_timeout 3600s;
     }
 
-    location /api/ {
+    location = /api/v1/petugas/login {
+        limit_req zone=gw_login burst=15 nodelay;
         proxy_pass http://127.0.0.1:8088;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/v1/petugas/ {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 60s;
     }
+
+    location /api/v1/ocr/ {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    location = /api/v1/config/public {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/ { return 404; }
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -128,15 +229,24 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 
-# 5. booth.cekwarga.my.id (Lightweight single-screen QR scanner using existing petugas scan API + SSE)
+# 4. booth.cekwarga.my.id (Single-screen QR scanner using existing petugas scan API + SSE, NO /api/v1/admin/)
 server {
     listen 80;
     server_name booth.cekwarga.my.id;
     client_max_body_size 32M;
 
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+    }
+
+    location = /metrics { return 404; }
+    location = /readyz  { return 404; }
+
     location = /api/v1/events/stream {
         proxy_pass http://127.0.0.1:8088;
         proxy_http_version 1.1;
@@ -144,21 +254,46 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
         proxy_cache off;
         gzip off;
         proxy_read_timeout 3600s;
     }
 
-    location /api/ {
+    location = /api/v1/petugas/login {
+        limit_req zone=gw_login burst=15 nodelay;
         proxy_pass http://127.0.0.1:8088;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/v1/petugas/ {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 60s;
     }
+
+    location = /api/v1/config/public {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/ { return 404; }
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -167,5 +302,90 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# 5. admin.cekwarga.my.id (Admin RBAC dashboard + Undian + Golden Ticket checklist + SSE)
+server {
+    listen 80;
+    server_name admin.cekwarga.my.id;
+    client_max_body_size 32M;
+
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+    }
+
+    location = /metrics { return 404; }
+    location = /readyz  { return 404; }
+
+    location = /api/v1/events/stream {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_read_timeout 3600s;
+    }
+
+    location = /api/v1/petugas/login {
+        limit_req zone=gw_login burst=15 nodelay;
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/v1/admin/ {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    location /api/v1/petugas/ {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    location = /api/v1/config/public {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/ { return 404; }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }

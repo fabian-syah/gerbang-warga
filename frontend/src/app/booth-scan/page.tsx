@@ -41,17 +41,15 @@ export default function BoothScanPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const saved = getPetugasToken();
-    if (!saved) {
-      router.replace("/petugas/login");
-      return;
-    }
-    setToken(saved);
-    getPetugasMe(saved)
+    setToken("cookie");
+    getPetugasMe()
       .then((me) => setSession(me))
       .catch(() => {
-        clearPetugasToken();
-        router.replace("/petugas/login");
+        const nextPath =
+          typeof window !== "undefined" && window.location.hostname === "booth.cekwarga.my.id"
+            ? "/"
+            : "/booth-scan";
+        router.replace(`/petugas/login?next=${encodeURIComponent(nextPath)}`);
       })
       .finally(() => setLoadingAuth(false));
   }, [router]);
@@ -63,7 +61,7 @@ export default function BoothScanPage() {
       .catch(() => {});
   }, [token, warga]);
 
-  const { isLive } = useRealtimeEvents(token && session ? token : null, handleRealtime);
+  const { isLive } = useRealtimeEvents(Boolean(session), handleRealtime);
 
   async function handleScan(code: string) {
     if (!token || !code.trim() || busy) return;

@@ -59,7 +59,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
           guardian_name: guardianName.trim() || undefined,
           face_base64: facePhoto,
         },
-        mode === "petugas" ? getPetugasToken() : null
+        mode === "petugas" ? "cookie" : null
       );
       const qrImg = await QRCode.toDataURL(saved.qr_token, {
         width: 320,

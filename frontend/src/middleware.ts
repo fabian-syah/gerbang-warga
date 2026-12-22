@@ -49,7 +49,7 @@ export function middleware(req: NextRequest) {
       url.pathname = "/petugas";
       return NextResponse.rewrite(url);
     }
-    if (pathname.startsWith("/admin")) {
+    if (pathname.startsWith("/admin") || pathname.startsWith("/booth")) {
       return new NextResponse("Not Found", { status: 404 });
     }
     return NextResponse.next();
@@ -61,6 +61,9 @@ export function middleware(req: NextRequest) {
       const url = req.nextUrl.clone();
       url.pathname = "/admin";
       return NextResponse.rewrite(url);
+    }
+    if (pathname.startsWith("/booth")) {
+      return new NextResponse("Not Found", { status: 404 });
     }
     return NextResponse.next();
   }

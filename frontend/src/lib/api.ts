@@ -1,28 +1,38 @@
 import type {
+  AdminBanItem,
+  AdminGoldenOverview,
+  AdminLogItem,
+  AdminPetugasItem,
+  AdminStats,
+  AdminUndianResponse,
+  AdminWargaItem,
+  AnakPayload,
+  AuditLogItem,
+  MyWargaItem,
   OcrJobResponse,
   PetugasLoginResponse,
   PetugasSession,
   ResidentPayload,
   ResidentResponse,
+  UndianPemenangItem,
   WargaDetailResponse,
 } from "@/types/ocr";
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost").replace(/\/+$/, "");
-const TOKEN_KEY = "gw_petugas_token";
+// Empty string "" means same-origin relative `/api/...` (production default behind Nginx subdomains).
+// Do NOT use `|| "http://localhost"` because "" is falsy in JS.
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
 
 export function getPetugasToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(TOKEN_KEY);
+  // Sessions are stored strictly in HttpOnly host-only cookies set by the API.
+  return null;
 }
 
-export function setPetugasToken(token: string) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(TOKEN_KEY, token);
+export function setPetugasToken(_token: string) {
+  // No-op: session cookie is managed exclusively via Set-Cookie from API.
 }
 
 export function clearPetugasToken() {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(TOKEN_KEY);
+  // No-op: logout clears the HttpOnly cookie via POST /api/v1/petugas/logout.
 }
 
 export class ApiError extends Error {
@@ -78,12 +88,25 @@ async function parseErrorMessage(res: Response): Promise<string> {
 
 function handleNetworkError(err: unknown): never {
   if (err instanceof TypeError) {
+    const target = API_BASE_URL || "origin ini";
     throw new Error(
-      `Tidak dapat terhubung ke server (${API_BASE_URL}). Pastikan backend aktif dan alamat API benar.`
+      `Tidak dapat terhubung ke server (${target}). Pastikan backend aktif dan alamat API benar.`
     );
   }
   if (err instanceof Error) throw err;
   throw new Error("Terjadi kesalahan jaringan yang tidak diketahui.");
+}
+
+export async function getPublicConfig(): Promise<{ require_head_turn: boolean }> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/config/public`, {
+      credentials: "include",
+    });
+    if (!res.ok) return { require_head_turn: false };
+    return (await res.json()) as { require_head_turn: boolean };
+  } catch {
+    return { require_head_turn: false };
+  }
 }
 
 export async function submitOcrJob(file: File, consent: boolean): Promise<{ job_id: string }> {
@@ -94,6 +117,7 @@ export async function submitOcrJob(file: File, consent: boolean): Promise<{ job_
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/ocr/jobs`, {
       method: "POST",
+      credentials: "include",
       body: formData,
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
@@ -107,6 +131,7 @@ export async function getOcrJob(jobId: string, signal?: AbortSignal): Promise<Oc
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/ocr/jobs/${encodeURIComponent(jobId)}`, {
       method: "GET",
+      credentials: "include",
       signal,
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
@@ -117,31 +142,18 @@ export async function getOcrJob(jobId: string, signal?: AbortSignal): Promise<Oc
   }
 }
 
-export async function getPublicConfig(): Promise<{ require_head_turn: boolean }> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/config/public`);
-    if (!res.ok) return { require_head_turn: false };
-    return (await res.json()) as { require_head_turn: boolean };
-  } catch {
-    return { require_head_turn: false };
-  }
-}
-
 export async function createAnak(
-  payload: import("@/types/ocr").AnakPayload,
-  petugasToken?: string | null
+  payload: AnakPayload,
+  isPetugasMode?: string | boolean | null
 ): Promise<ResidentResponse> {
-  const endpoint = petugasToken
+  const endpoint = isPetugasMode
     ? `${API_BASE_URL}/api/v1/petugas/warga/anak/daftar-langsung`
     : `${API_BASE_URL}/api/v1/warga/anak/daftar`;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (petugasToken) {
-    headers.Authorization = `Bearer ${petugasToken}`;
-  }
   try {
     const res = await fetch(endpoint, {
       method: "POST",
-      headers,
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw await parseApiError(res);
@@ -153,23 +165,34 @@ export async function createAnak(
 
 export async function createResident(
   payload: ResidentPayload,
-  petugasToken?: string | null
+  isPetugasMode?: string | boolean | null
 ): Promise<ResidentResponse> {
-  const endpoint = petugasToken
+  const endpoint = isPetugasMode
     ? `${API_BASE_URL}/api/v1/petugas/warga/daftar-langsung`
     : `${API_BASE_URL}/api/v1/warga/daftar`;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (petugasToken) {
-    headers.Authorization = `Bearer ${petugasToken}`;
-  }
   try {
     const res = await fetch(endpoint, {
       method: "POST",
-      headers,
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as ResidentResponse;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function getPublicQrByNik(
+  nik: string
+): Promise<{ qr_token: string; nama_masked: string }> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/warga/qr-by-nik/${encodeURIComponent(nik)}`, {
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as { qr_token: string; nama_masked: string };
   } catch (err) {
     handleNetworkError(err);
   }
@@ -182,34 +205,34 @@ export async function petugasLogin(
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/petugas/login`, {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password }),
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as PetugasLoginResponse;
   } catch (err) {
     handleNetworkError(err);
   }
 }
 
-export async function petugasLogout(token: string): Promise<void> {
+export async function petugasLogout(_token?: string): Promise<void> {
   try {
     await fetch(`${API_BASE_URL}/api/v1/petugas/logout`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
   } catch {
-    // ignore logout network errors
+    // ignore network error on logout
   }
 }
 
-export async function getPetugasMe(token: string): Promise<PetugasSession> {
+export async function getPetugasMe(_token?: string): Promise<PetugasSession> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/petugas/me`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as PetugasSession;
   } catch (err) {
     handleNetworkError(err);
@@ -217,17 +240,13 @@ export async function getPetugasMe(token: string): Promise<PetugasSession> {
 }
 
 export async function lookupWargaByQr(
-  token: string,
-  qrOrId: string
+  _token: string,
+  qrOrNik: string
 ): Promise<WargaDetailResponse> {
   try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v1/petugas/scan/${encodeURIComponent(qrOrId.trim())}`,
-      {
-        method: "GET",
-        headers: { Authorization: `Bearer ${token}` },
-      }
-    );
+    const res = await fetch(`${API_BASE_URL}/api/v1/petugas/scan/${encodeURIComponent(qrOrNik)}`, {
+      credentials: "include",
+    });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
     return (await res.json()) as WargaDetailResponse;
   } catch (err) {
@@ -236,7 +255,7 @@ export async function lookupWargaByQr(
 }
 
 export async function checkinWarga(
-  token: string,
+  _token: string,
   wargaId: string,
   catatan?: string,
   nomorUndian?: string
@@ -246,10 +265,8 @@ export async function checkinWarga(
       `${API_BASE_URL}/api/v1/petugas/warga/${encodeURIComponent(wargaId)}/checkin`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           catatan: catatan || null,
           nomor_undian: nomorUndian?.trim() || null,
@@ -263,7 +280,7 @@ export async function checkinWarga(
 }
 
 export async function verifyWargaFace(
-  token: string,
+  _token: string,
   wargaId: string,
   faceBase64: string
 ): Promise<{ matched: boolean; similarity: number; threshold: number }> {
@@ -272,10 +289,8 @@ export async function verifyWargaFace(
       `${API_BASE_URL}/api/v1/petugas/warga/${encodeURIComponent(wargaId)}/verify-face`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ face_base64: faceBase64 }),
       }
     );
@@ -286,23 +301,8 @@ export async function verifyWargaFace(
   }
 }
 
-export async function adminListAuditLogs(
-  token: string
-): Promise<import("@/types/ocr").AuditLogItem[]> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/audit-logs`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw await parseApiError(res);
-    const data = (await res.json()) as { items: import("@/types/ocr").AuditLogItem[] };
-    return data.items;
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
 export async function tolakWarga(
-  token: string,
+  _token: string,
   wargaId: string,
   catatan?: string
 ): Promise<void> {
@@ -311,10 +311,8 @@ export async function tolakWarga(
       `${API_BASE_URL}/api/v1/petugas/warga/${encodeURIComponent(wargaId)}/tolak`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ catatan: catatan || null }),
       }
     );
@@ -325,7 +323,7 @@ export async function tolakWarga(
 }
 
 export async function banWarga(
-  token: string,
+  _token: string,
   wargaId: string,
   reason: string
 ): Promise<void> {
@@ -334,10 +332,8 @@ export async function banWarga(
       `${API_BASE_URL}/api/v1/petugas/warga/${encodeURIComponent(wargaId)}/ban`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reason }),
       }
     );
@@ -347,13 +343,13 @@ export async function banWarga(
   }
 }
 
-export async function unbanWarga(token: string, wargaId: string): Promise<void> {
+export async function unbanWarga(_token: string, wargaId: string): Promise<void> {
   try {
     const res = await fetch(
       `${API_BASE_URL}/api/v1/petugas/warga/${encodeURIComponent(wargaId)}/unban`,
       {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: "include",
       }
     );
     if (!res.ok) throw new Error(await parseErrorMessage(res));
@@ -362,53 +358,44 @@ export async function unbanWarga(token: string, wargaId: string): Promise<void> 
   }
 }
 
-export async function recordKunjungan(
-  token: string,
-  payload: { warga_id: string; status: "diterima" | "ditolak"; catatan?: string }
-): Promise<{ id: string; status: string; waktu_masuk: string }> {
+export async function getMyWarga(
+  _token: string,
+  params: { search?: string; filter?: "semua" | "didaftarkan" | "discan" | "diban" }
+): Promise<MyWargaItem[]> {
+  const qs = new URLSearchParams();
+  if (params.search?.trim()) qs.set("search", params.search.trim());
+  if (params.filter) qs.set("filter", params.filter);
   try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/petugas/kunjungan`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
+    const res = await fetch(`${API_BASE_URL}/api/v1/petugas/my-warga?${qs.toString()}`, {
+      credentials: "include",
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
-    return (await res.json()) as { id: string; status: string; waktu_masuk: string };
+    if (!res.ok) throw await parseApiError(res);
+    const data = (await res.json()) as { items: MyWargaItem[] };
+    return data.items;
   } catch (err) {
     handleNetworkError(err);
   }
 }
 
-import type {
-  AdminBanItem,
-  AdminLogItem,
-  AdminPetugasItem,
-  AdminStats,
-  AdminWargaItem,
-} from "@/types/ocr";
-
-export async function getPublicQrByNik(
-  nik: string
-): Promise<{ qr_token: string; nama_masked: string }> {
+export async function getMyWargaDetail(
+  _token: string,
+  id: string
+): Promise<WargaDetailResponse> {
   try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v1/warga/qr-by-nik/${encodeURIComponent(nik.trim())}`,
-      { method: "GET" }
-    );
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
-    return (await res.json()) as { qr_token: string; nama_masked: string };
+    const res = await fetch(`${API_BASE_URL}/api/v1/petugas/my-warga/${encodeURIComponent(id)}`, {
+      credentials: "include",
+    });
+    if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as WargaDetailResponse;
   } catch (err) {
     handleNetworkError(err);
   }
 }
 
-export async function getAdminStats(token: string): Promise<AdminStats> {
+export async function getAdminStats(_token?: string): Promise<AdminStats> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/stats`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
     return (await res.json()) as AdminStats;
@@ -417,10 +404,23 @@ export async function getAdminStats(token: string): Promise<AdminStats> {
   }
 }
 
-export async function adminListPetugas(token: string): Promise<AdminPetugasItem[]> {
+export async function adminListAuditLogs(_token?: string): Promise<AuditLogItem[]> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/audit-logs`, {
+      credentials: "include",
+    });
+    if (!res.ok) throw await parseApiError(res);
+    const data = (await res.json()) as { items: AuditLogItem[] };
+    return data.items;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminListPetugas(_token?: string): Promise<AdminPetugasItem[]> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/petugas`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
     const data = (await res.json()) as { items: AdminPetugasItem[] };
@@ -431,13 +431,14 @@ export async function adminListPetugas(token: string): Promise<AdminPetugasItem[
 }
 
 export async function adminCreatePetugas(
-  token: string,
+  _token: string,
   payload: { username: string; nama: string; password: string; role: "petugas" | "admin" }
 ): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/petugas`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
@@ -447,14 +448,15 @@ export async function adminCreatePetugas(
 }
 
 export async function adminUpdatePetugas(
-  token: string,
+  _token: string,
   id: string,
-  payload: { nama: string; role: "petugas" | "admin"; password?: string }
+  payload: { nama?: string; password?: string; role?: "petugas" | "admin" }
 ): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/petugas/${encodeURIComponent(id)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
@@ -463,11 +465,11 @@ export async function adminUpdatePetugas(
   }
 }
 
-export async function adminDeletePetugas(token: string, id: string): Promise<void> {
+export async function adminDeletePetugas(_token: string, id: string): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/petugas/${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
   } catch (err) {
@@ -476,7 +478,7 @@ export async function adminDeletePetugas(token: string, id: string): Promise<voi
 }
 
 export async function adminListWarga(
-  token: string,
+  _token: string,
   params: {
     q?: string;
     banned?: boolean | null;
@@ -491,7 +493,7 @@ export async function adminListWarga(
   if (typeof params.golden === "boolean") qs.set("golden", String(params.golden));
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga?${qs.toString()}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
     return (await res.json()) as { total: number; items: AdminWargaItem[] };
@@ -501,14 +503,15 @@ export async function adminListWarga(
 }
 
 export async function adminUpdateWarga(
-  token: string,
+  _token: string,
   id: string,
   payload: Record<string, string | undefined> & { nik: string; nama: string }
 ): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
@@ -517,11 +520,11 @@ export async function adminUpdateWarga(
   }
 }
 
-export async function adminDeleteWarga(token: string, id: string): Promise<void> {
+export async function adminDeleteWarga(_token: string, id: string): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
   } catch (err) {
@@ -529,10 +532,40 @@ export async function adminDeleteWarga(token: string, id: string): Promise<void>
   }
 }
 
-export async function adminListBans(token: string): Promise<AdminBanItem[]> {
+export async function adminBanWarga(
+  _token: string,
+  id: string,
+  reason: string
+): Promise<void> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}/ban`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminUnbanWarga(_token: string, id: string): Promise<void> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}/unban`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminListBans(_token?: string): Promise<AdminBanItem[]> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/bans`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
     const data = (await res.json()) as { items: AdminBanItem[] };
@@ -542,33 +575,8 @@ export async function adminListBans(token: string): Promise<AdminBanItem[]> {
   }
 }
 
-export async function adminBanWarga(token: string, id: string, reason: string): Promise<void> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}/ban`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ reason }),
-    });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function adminUnbanWarga(token: string, id: string): Promise<void> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}/unban`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
 export async function adminListLogs(
-  token: string,
+  _token: string,
   params: { status?: string; date?: string }
 ): Promise<AdminLogItem[]> {
   const qs = new URLSearchParams();
@@ -576,7 +584,7 @@ export async function adminListLogs(
   if (params.date) qs.set("date", params.date);
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/logs?${qs.toString()}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
     const data = (await res.json()) as { items: AdminLogItem[] };
@@ -586,11 +594,11 @@ export async function adminListLogs(
   }
 }
 
-export async function adminDeleteLog(token: string, id: string): Promise<void> {
+export async function adminDeleteLog(_token: string, id: string): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/logs/${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
   } catch (err) {
@@ -598,84 +606,43 @@ export async function adminDeleteLog(token: string, id: string): Promise<void> {
   }
 }
 
-import type { MyWargaItem } from "@/types/ocr";
-
-export async function getMyWarga(
-  token: string,
-  params: { search?: string; filter?: "semua" | "didaftarkan" | "discan" | "diban" }
-): Promise<MyWargaItem[]> {
-  const qs = new URLSearchParams();
-  if (params.search?.trim()) qs.set("search", params.search.trim());
-  if (params.filter) qs.set("filter", params.filter);
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/petugas/my-warga?${qs.toString()}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw await parseApiError(res);
-    const data = (await res.json()) as { items: MyWargaItem[] };
-    return data.items;
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function getMyWargaDetail(
-  token: string,
-  id: string
-): Promise<WargaDetailResponse> {
-  try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v1/petugas/my-warga/${encodeURIComponent(id)}`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-    if (!res.ok) throw await parseApiError(res);
-    return (await res.json()) as WargaDetailResponse;
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function adminGetUndian(
-  token: string
-): Promise<import("@/types/ocr").AdminUndianResponse> {
+export async function adminGetUndian(_token?: string): Promise<AdminUndianResponse> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/undian`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw await parseApiError(res);
-    return (await res.json()) as import("@/types/ocr").AdminUndianResponse;
+    return (await res.json()) as AdminUndianResponse;
   } catch (err) {
     handleNetworkError(err);
   }
 }
 
 export async function adminDrawUndian(
-  token: string,
+  _token: string,
   hadiah?: string
-): Promise<import("@/types/ocr").UndianPemenangItem> {
+): Promise<UndianPemenangItem> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/undian/draw`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ hadiah: hadiah?.trim() || null }),
     });
     if (!res.ok) throw await parseApiError(res);
-    return (await res.json()) as import("@/types/ocr").UndianPemenangItem;
+    return (await res.json()) as UndianPemenangItem;
   } catch (err) {
     handleNetworkError(err);
   }
 }
 
-export async function adminDeleteUndianWinner(token: string, id: string): Promise<void> {
+export async function adminDeleteUndianWinner(_token: string, id: string): Promise<void> {
   try {
     const res = await fetch(
       `${API_BASE_URL}/api/v1/admin/undian/winners/${encodeURIComponent(id)}`,
       {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: "include",
       }
     );
     if (!res.ok) throw await parseApiError(res);
@@ -684,11 +651,13 @@ export async function adminDeleteUndianWinner(token: string, id: string): Promis
   }
 }
 
-export async function adminResetUndian(token: string): Promise<{ ok: boolean; deleted: number }> {
+export async function adminResetUndian(
+  _token?: string
+): Promise<{ ok: boolean; deleted: number }> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/undian/reset`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as { ok: boolean; deleted: number };
@@ -697,22 +666,20 @@ export async function adminResetUndian(token: string): Promise<{ ok: boolean; de
   }
 }
 
-export async function adminGetGolden(
-  token: string
-): Promise<import("@/types/ocr").AdminGoldenOverview> {
+export async function adminGetGolden(_token?: string): Promise<AdminGoldenOverview> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/golden`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     });
     if (!res.ok) throw await parseApiError(res);
-    return (await res.json()) as import("@/types/ocr").AdminGoldenOverview;
+    return (await res.json()) as AdminGoldenOverview;
   } catch (err) {
     handleNetworkError(err);
   }
 }
 
 export async function adminSetGoldenTicket(
-  token: string,
+  _token: string,
   residentId: string,
   goldenTicket: boolean
 ): Promise<{
@@ -727,10 +694,8 @@ export async function adminSetGoldenTicket(
       `${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(residentId)}/golden`,
       {
         method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ golden_ticket: goldenTicket }),
       }
     );

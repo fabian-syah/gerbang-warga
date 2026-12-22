@@ -1,12 +1,34 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { petugasLogin, setPetugasToken } from "@/lib/api";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import { petugasLogin } from "@/lib/api";
 
-export default function PetugasLoginPage() {
+function getSafeNextPath(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return null;
+  }
+  return trimmed;
+}
+
+function getDefaultPostLoginPath(role: "petugas" | "admin"): string {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    if (host === "booth.cekwarga.my.id") return "/";
+    if (host === "admin.cekwarga.my.id") return "/";
+    if (host === "petugas.cekwarga.my.id") return "/";
+  }
+  return role === "admin" ? "/admin" : "/petugas";
+}
+
+function LoginFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const safeNext = getSafeNextPath(searchParams.get("next"));
+
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -18,8 +40,8 @@ export default function PetugasLoginPage() {
     setSubmitting(true);
     try {
       const res = await petugasLogin(username, password);
-      setPetugasToken(res.token);
-      router.push(res.petugas.role === "admin" ? "/admin" : "/petugas");
+      const target = safeNext ?? getDefaultPostLoginPath(res.petugas.role);
+      router.replace(target);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Login gagal.");
     } finally {
@@ -37,7 +59,7 @@ export default function PetugasLoginPage() {
           Login Petugas
         </h1>
         <p className="mt-1.5 text-base font-medium text-[#111111]/80">
-          Masuk untuk memindai tiket QR, booth golden ticket, dan mencatat kunjungan warga.
+          Masuk untuk memindai tiket QR, melihat status Golden Ticket, dan mencatat kunjungan warga.
         </p>
 
         {errorMsg && (
@@ -99,5 +121,21 @@ export default function PetugasLoginPage() {
         </div>
       </div>
     </main>
+  );
+}
+
+export default function PetugasLoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="flex min-h-screen items-center justify-center bg-[#FFF6E0] p-4">
+          <div className="nb-card bg-white px-6 py-4 text-base font-bold text-[#111111]">
+            Memuat halaman login...
+          </div>
+        </main>
+      }
+    >
+      <LoginFormContent />
+    </Suspense>
   );
 }

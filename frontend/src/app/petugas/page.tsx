@@ -79,17 +79,11 @@ function PetugasDashboardContent() {
   const [loadingMyWarga, setLoadingMyWarga] = useState(false);
 
   useEffect(() => {
-    const savedToken = getPetugasToken();
-    if (!savedToken) {
-      router.replace("/petugas/login");
-      return;
-    }
-    setToken(savedToken);
-    getPetugasMe(savedToken)
+    setToken("cookie");
+    getPetugasMe()
       .then((me) => setSession(me))
       .catch(() => {
-        clearPetugasToken();
-        router.replace("/petugas/login");
+        router.replace("/petugas/login?next=/petugas");
       })
       .finally(() => setLoadingAuth(false));
   }, [router]);
@@ -147,7 +141,7 @@ function PetugasDashboardContent() {
     }
   }, [token, session, activeTab, myWargaSearch, myWargaFilter, warga]);
 
-  const { isLive } = useRealtimeEvents(token && session ? token : null, handleRealtimeEvent);
+  const { isLive } = useRealtimeEvents(Boolean(session), handleRealtimeEvent);
 
   async function handleSelectMyWarga(id: string) {
     if (!token) return;

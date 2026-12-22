@@ -10,16 +10,11 @@ export default function PetugasDaftarAnakPage() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const token = getPetugasToken();
-    if (!token) {
-      router.replace("/petugas/login");
-      return;
-    }
-    getPetugasMe(token)
+    getPetugasMe()
       .then(() => setReady(true))
       .catch(() => {
         clearPetugasToken();
-        router.replace("/petugas/login");
+        router.replace("/petugas/login?next=/petugas/daftar-anak");
       });
   }, [router]);
 
