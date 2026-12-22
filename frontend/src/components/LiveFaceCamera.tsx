@@ -99,7 +99,7 @@ export function LiveFaceCamera({
   label = "Foto Wajah Langsung",
 }: LiveFaceCameraProps) {
   const [facing, setFacing] = useState<"user" | "environment">(defaultFacing);
-  const [flipHorizontal, setFlipHorizontal] = useState(false);
+  const [flipHorizontal, setFlipHorizontal] = useState(defaultFacing === "user");
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
@@ -235,6 +235,7 @@ export function LiveFaceCamera({
   function handleSwitchCamera() {
     const next = facing === "user" ? "environment" : "user";
     setFacing(next);
+    setFlipHorizontal(next === "user");
     if (cameraActive) {
       void startCamera(next);
     }
@@ -263,14 +264,9 @@ export function LiveFaceCamera({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    if (flipHorizontal) {
-      ctx.translate(canvas.width, 0);
-      ctx.scale(-1, 1);
-    }
+    // Always capture raw un-mirrored frame so SFace embeddings stay consistent
+    // with previously registered photos and text is never reversed.
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    if (flipHorizontal) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-    }
 
     // Draw subtle timestamp watermark (WIB / Asia/Jakarta) at bottom-right
     const stamp = formatWibWatermark();
@@ -314,7 +310,7 @@ export function LiveFaceCamera({
             {label} <span className="text-[#B91C1C]">*</span>
           </h3>
           <p className="mt-0.5 text-sm text-[#475569]">
-            Wajib ambil langsung dari kamera (tidak bisa dari galeri).
+            Wajib ambil langsung dari kamera (tidak bisa dari galeri). Mirror hanya untuk tampilan preview; hasil foto tetap asli.
           </p>
         </div>
         {!value && (
@@ -331,7 +327,7 @@ export function LiveFaceCamera({
               onClick={() => setFlipHorizontal((v) => !v)}
               className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
             >
-              {flipHorizontal ? "Mirror: Aktif" : "Mirror: Nonaktif"}
+              {flipHorizontal ? "Mirror Preview: Aktif" : "Mirror Preview: Nonaktif"}
             </button>
           </div>
         )}
