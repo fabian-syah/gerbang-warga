@@ -50,7 +50,7 @@ pub(crate) async fn public_qr_by_nik(
 
     let row = sqlx::query(
         "SELECT qr_token, nama_enc FROM residents \
-         WHERE nik_hash = $1 AND qr_token IS NOT NULL \
+         WHERE kind = 'dewasa' AND nik_hash = $1 AND qr_token IS NOT NULL \
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(&nik_hash)
@@ -85,6 +85,16 @@ pub(crate) async fn admin_stats(
         .fetch_one(&state.db)
         .await
         .unwrap_or(0);
+    let total_dewasa: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM residents WHERE kind = 'dewasa'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
+    let total_anak: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM residents WHERE kind = 'anak'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
     let total_banned: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM residents WHERE is_banned = TRUE")
             .fetch_one(&state.db)
@@ -103,6 +113,8 @@ pub(crate) async fn admin_stats(
 
     Ok(Json(serde_json::json!({
         "total_warga": total_warga,
+        "total_dewasa": total_dewasa,
+        "total_anak": total_anak,
         "kunjungan_hari_ini": kunjungan_hari_ini,
         "total_banned": total_banned,
         "total_petugas": total_petugas,
@@ -325,6 +337,8 @@ pub(crate) struct WargaListQuery {
     q: Option<String>,
     #[serde(default)]
     banned: Option<bool>,
+    #[serde(default)]
+    kind: Option<String>,
     #[serde(default = "default_page")]
     page: usize,
     #[serde(default = "default_limit")]
@@ -346,7 +360,7 @@ pub(crate) async fn admin_list_warga(
     let (_, _) = require_admin(&state, &headers).await?;
 
     let rows = sqlx::query(
-        "SELECT id, qr_token, nik_enc, nama_enc, payload_enc, is_banned, ban_reason, banned_at, created_at \
+        "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, is_banned, ban_reason, banned_at, created_at \
          FROM residents ORDER BY created_at DESC",
     )
     .fetch_all(&state.db)
@@ -361,27 +375,43 @@ pub(crate) async fn admin_list_warga(
         .as_deref()
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
+    let kind_filter = query
+        .kind
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s == "dewasa" || s == "anak");
 
     let mut filtered = Vec::new();
     for r in rows {
+        let kind: String = r.get("kind");
+        if let Some(kf) = &kind_filter {
+            if &kind != kf {
+                continue;
+            }
+        }
         let is_banned: bool = r.get("is_banned");
         if let Some(bf) = query.banned {
             if is_banned != bf {
                 continue;
             }
         }
-        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
         let nama_enc: Vec<u8> = r.get("nama_enc");
+        let guardian_name_enc: Option<Vec<u8>> = r.get("guardian_name_enc");
         let payload_enc: Vec<u8> = r.get("payload_enc");
+        let age_years: Option<i16> = r.get("age_years");
 
-        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
-            .ok()
+        let nik = nik_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
         let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
+        let guardian_name = guardian_name_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+            .and_then(|b| String::from_utf8(b).ok());
 
         if let Some(q) = &q_lower {
             if !nik.to_lowercase().contains(q) && !nama.to_lowercase().contains(q) {
@@ -402,6 +432,9 @@ pub(crate) async fn admin_list_warga(
 
         filtered.push(serde_json::json!({
             "id": id,
+            "kind": kind,
+            "age_years": age_years,
+            "guardian_name": guardian_name,
             "qr_token": qr_token,
             "nik": nik,
             "nama": nama,
@@ -568,10 +601,10 @@ pub(crate) async fn admin_list_bans(
     let items: Vec<serde_json::Value> = rows
         .into_iter()
         .map(|r| {
-            let nik_enc: Vec<u8> = r.get("nik_enc");
+            let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
             let nama_enc: Vec<u8> = r.get("nama_enc");
-            let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
-                .ok()
+            let nik = nik_enc
+                .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
                 .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default();
             let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
@@ -655,10 +688,10 @@ pub(crate) async fn admin_list_logs(
                 continue;
             }
         }
-        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
         let nama_enc: Vec<u8> = r.get("nama_enc");
-        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
-            .ok()
+        let nik = nik_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
         let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
@@ -913,10 +946,10 @@ pub(crate) async fn petugas_my_warga(
             _ => {}
         }
 
-        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
         let nama_enc: Vec<u8> = r.get("nama_enc");
-        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
-            .ok()
+        let nik = nik_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
         let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
@@ -1042,13 +1075,13 @@ pub(crate) async fn admin_undian_list(
         let waktu_masuk: DateTime<Utc> = r.get("waktu_masuk");
         let is_banned: bool = r.get("is_banned");
         let nama_enc: Vec<u8> = r.get("nama_enc");
-        let nik_enc: Vec<u8> = r.get("nik_enc");
+        let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
         let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
-        let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
-            .ok()
+        let nik = nik_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
 
@@ -1148,13 +1181,13 @@ pub(crate) async fn admin_undian_draw(
     let warga_id: Uuid = row.get("warga_id");
     let nomor_undian: String = row.get("nomor_undian");
     let nama_enc: Vec<u8> = row.get("nama_enc");
-    let nik_enc: Vec<u8> = row.get("nik_enc");
+    let nik_enc: Option<Vec<u8>> = row.get("nik_enc");
     let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
         .ok()
         .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default();
-    let nik = decrypt_aes_gcm(&nik_enc, &state.enc_key)
-        .ok()
+    let nik = nik_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
         .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default();
     let drawn_at = Utc::now();

@@ -44,11 +44,21 @@ export interface ResidentPayload {
   pekerjaan?: string;
 }
 
+export interface AnakPayload {
+  nama: string;
+  usia: number;
+  consent_guardian: boolean;
+  guardian_name?: string;
+  face_base64: string;
+}
+
 export interface ResidentResponse {
   id: string;
   qr_token: string;
   nama: string;
   nik_masked: string;
+  kind?: "dewasa" | "anak";
+  age_years?: number | null;
 }
 
 export interface PetugasSession {
@@ -60,6 +70,8 @@ export interface PetugasSession {
 
 export interface AdminStats {
   total_warga: number;
+  total_dewasa?: number;
+  total_anak?: number;
   kunjungan_hari_ini: number;
   total_banned: number;
   total_petugas: number;
@@ -91,6 +103,9 @@ export interface MyWargaItem {
 
 export interface AdminWargaItem {
   id: string;
+  kind?: "dewasa" | "anak";
+  age_years?: number | null;
+  guardian_name?: string | null;
   qr_token: string | null;
   nik: string;
   nama: string;
@@ -170,6 +185,9 @@ export interface AuditLogItem {
 
 export interface WargaDetailResponse {
   id: string;
+  kind?: "dewasa" | "anak";
+  age_years?: number | null;
+  guardian_name?: string | null;
   qr_token: string | null;
   nik: string;
   nama: string;

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { ApiError, createResident, getOcrJob, getPetugasToken, submitOcrJob } from "@/lib/api";
+import { ApiError, createResident, getOcrJob, getPetugasToken, getPublicConfig, submitOcrJob } from "@/lib/api";
 import { downloadQrPng } from "@/lib/qr";
 import type { OcrResult, ResidentPayload, ResidentResponse } from "@/types/ocr";
 import { LiveFaceCamera } from "./LiveFaceCamera";
@@ -162,6 +162,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
   const [ocrWarnings, setOcrWarnings] = useState<string[]>([]);
   const [ocrBaseline, setOcrBaseline] = useState<ResidentPayload | null>(null);
   const [livenessChallenge, setLivenessChallenge] = useState<string | null>(null);
+  const [requireHeadTurn, setRequireHeadTurn] = useState(false);
   const [form, setForm] = useState<ResidentPayload>(EMPTY_FORM);
   const [ticket, setTicket] = useState<ResidentResponse | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -180,6 +181,10 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    getPublicConfig().then((cfg) => setRequireHeadTurn(Boolean(cfg.require_head_turn)));
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       abortRef.current?.abort();
@@ -194,40 +199,50 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
     const startedAt = Date.now();
     const TIMEOUT_MS = 45_000;
 
-    const timer = setInterval(async () => {
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let delayMs = 1000;
+
+    async function poll() {
+      if (cancelled) return;
       if (Date.now() - startedAt > TIMEOUT_MS) {
-        clearInterval(timer);
-        controller.abort();
         setErrorMsg("Pembacaan KTP melebihi batas waktu. Silakan foto ulang dengan cahaya terang.");
         setStep("upload");
         return;
       }
 
       try {
-        const res = await getOcrJob(jobId, controller.signal);
+        const res = await getOcrJob(jobId!, controller.signal);
+        if (cancelled) return;
         if (res.status === "done" && res.result) {
-          clearInterval(timer);
           const mapped = mapOcrToForm(res.result, consent);
           setForm(mapped);
           setOcrBaseline(mapped);
           setOcrWarnings(res.result.warnings ?? []);
           setErrorMsg(null);
           setStep("review");
+          return;
         } else if (res.status === "failed") {
-          clearInterval(timer);
           setErrorMsg(res.error || "Gagal membaca foto KTP. Silakan coba lagi.");
           setStep("upload");
+          return;
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        clearInterval(timer);
         setErrorMsg(err instanceof Error ? err.message : "Terjadi kesalahan saat memeriksa status.");
         setStep("upload");
+        return;
       }
-    }, 500);
+
+      delayMs = Math.min(delayMs + 500, 2000);
+      pollTimer = setTimeout(poll, delayMs);
+    }
+
+    pollTimer = setTimeout(poll, delayMs);
 
     return () => {
-      clearInterval(timer);
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
       controller.abort();
     };
   }, [step, jobId, consent]);
@@ -794,7 +809,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 onChange={setFacePhoto}
                 defaultFacing={mode === "petugas" ? "environment" : "user"}
                 onChallengeChange={setLivenessChallenge}
-                requireLiveness={true}
+                requireLiveness={requireHeadTurn}
               />
 
               <div className="flex flex-col gap-3 border-t border-[#CBD5E1] pt-5 sm:flex-row sm:justify-between">

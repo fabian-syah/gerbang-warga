@@ -117,6 +117,40 @@ export async function getOcrJob(jobId: string, signal?: AbortSignal): Promise<Oc
   }
 }
 
+export async function getPublicConfig(): Promise<{ require_head_turn: boolean }> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/config/public`);
+    if (!res.ok) return { require_head_turn: false };
+    return (await res.json()) as { require_head_turn: boolean };
+  } catch {
+    return { require_head_turn: false };
+  }
+}
+
+export async function createAnak(
+  payload: import("@/types/ocr").AnakPayload,
+  petugasToken?: string | null
+): Promise<ResidentResponse> {
+  const endpoint = petugasToken
+    ? `${API_BASE_URL}/api/v1/petugas/warga/anak/daftar-langsung`
+    : `${API_BASE_URL}/api/v1/warga/anak/daftar`;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (petugasToken) {
+    headers.Authorization = `Bearer ${petugasToken}`;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as ResidentResponse;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
 export async function createResident(
   payload: ResidentPayload,
   petugasToken?: string | null
@@ -443,11 +477,12 @@ export async function adminDeletePetugas(token: string, id: string): Promise<voi
 
 export async function adminListWarga(
   token: string,
-  params: { q?: string; banned?: boolean | null }
+  params: { q?: string; banned?: boolean | null; kind?: "all" | "dewasa" | "anak" }
 ): Promise<{ total: number; items: AdminWargaItem[] }> {
   const qs = new URLSearchParams();
   if (params.q?.trim()) qs.set("q", params.q.trim());
   if (typeof params.banned === "boolean") qs.set("banned", String(params.banned));
+  if (params.kind && params.kind !== "all") qs.set("kind", params.kind);
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga?${qs.toString()}`, {
       headers: { Authorization: `Bearer ${token}` },

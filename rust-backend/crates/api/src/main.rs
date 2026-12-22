@@ -19,7 +19,10 @@ use axum::{
     Router,
 };
 use chrono::{DateTime, Utc};
-use face::{bytes_to_embedding, cosine_similarity, embedding_to_bytes, FaceEmbedder};
+use face::{
+    bytes_to_embedding, cosine_similarity, embedding_to_bytes, thumbnail_from_data_url,
+    FaceEmbedder,
+};
 use futures::stream::Stream;
 use gerbang_core::{
     crypto::{decode_hex_key, decrypt_aes_gcm, encrypt_aes_gcm, hash_nik},
@@ -54,6 +57,8 @@ pub(crate) struct AppState {
     rate_ip_per_min: i64,
     rate_nik_per_min: i64,
     face_match_threshold: f32,
+    require_head_turn: bool,
+    retention_days: i64,
     face_embedder: Option<Arc<FaceEmbedder>>,
     registry: Arc<Registry>,
     http_requests: IntCounterVec,
@@ -428,6 +433,7 @@ async fn insert_resident_inner(
     validate_nik(nik).map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))?;
 
     let mut face_enc: Option<Vec<u8>> = None;
+    let mut face_thumb_enc: Option<Vec<u8>> = None;
     let mut face_embedding: Option<Vec<u8>> = None;
     let mut ktp_enc: Option<Vec<u8>> = None;
 
@@ -466,14 +472,23 @@ async fn insert_resident_inner(
                 })?,
             );
             if let Some(embedder) = &state.face_embedder {
-                match embedder.embed_from_data_url(trimmed) {
-                    Ok(vec) => {
+                match embedder.validate_and_embed_data_url(trimmed, true) {
+                    Ok((vec, thumb_opt)) => {
                         face_embedding = Some(embedding_to_bytes(&vec));
+                        if let Some(thumb) = thumb_opt {
+                            face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+                        }
                     }
                     Err(err) => {
-                        warn!("Gagal mengekstrak face embedding: {}", err);
+                        return Err(api_error_coded(
+                            StatusCode::BAD_REQUEST,
+                            "FACE_VALIDATION_FAILED",
+                            err.to_string(),
+                        ));
                     }
                 }
+            } else if let Some(thumb) = thumbnail_from_data_url(trimmed) {
+                face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
             }
         }
     }
@@ -499,9 +514,9 @@ async fn insert_resident_inner(
     })?;
 
     for b in banned_rows {
-        let b_nik_hash: Vec<u8> = b.get("nik_hash");
+        let b_nik_hash: Option<Vec<u8>> = b.get("nik_hash");
         let b_emb_bytes: Option<Vec<u8>> = b.get("face_embedding");
-        let nik_hit = b_nik_hash == nik_hash;
+        let nik_hit = b_nik_hash.as_deref() == Some(nik_hash.as_slice());
         let sim_opt: Option<f32> = match (&new_emb_vec, &b_emb_bytes) {
             (Some(ce), Some(bb)) => Some(cosine_similarity(ce, &bytes_to_embedding(bb))),
             _ => None,
@@ -567,10 +582,10 @@ async fn insert_resident_inner(
     let id = Uuid::new_v4();
     let qr_token = format!("GW-{}", Uuid::new_v4().simple());
 
-    // Never block banned NIK or face during registration — ban check runs at scan time.
+    // Check ban match before saving (enforced above).
     sqlx::query(
-        "INSERT INTO residents (id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        "INSERT INTO residents (id, kind, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at) \
+         VALUES ($1, 'dewasa', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )
     .bind(id)
     .bind(&qr_token)
@@ -579,6 +594,7 @@ async fn insert_resident_inner(
     .bind(&nama_enc)
     .bind(&payload_enc)
     .bind(&face_enc)
+    .bind(&face_thumb_enc)
     .bind(&face_embedding)
     .bind(&ktp_enc)
     .bind(body.edited_after_ocr)
@@ -604,6 +620,208 @@ async fn insert_resident_inner(
             "nik_masked": mask_nik(nik),
         })),
     ))
+}
+
+async fn public_config(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "require_head_turn": state.require_head_turn,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AnakReq {
+    nama: String,
+    usia: i16,
+    consent_guardian: bool,
+    #[serde(default)]
+    guardian_name: Option<String>,
+    face_base64: String,
+}
+
+async fn insert_anak_inner(
+    state: &AppState,
+    body: AnakReq,
+    registered_by: Option<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    if !body.consent_guardian {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Persetujuan orang tua/wali wajib dicentang",
+        ));
+    }
+    let nama = body.nama.trim();
+    if nama.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Nama anak wajib diisi"));
+    }
+    if !(1..=17).contains(&body.usia) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Usia anak harus antara 1 sampai 17 tahun",
+        ));
+    }
+
+    let trimmed_face = body.face_base64.trim();
+    if trimmed_face.is_empty() || !trimmed_face.starts_with("data:image/") {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Selfie anak wajib diambil langsung dari kamera",
+        ));
+    }
+    if trimmed_face.len() > MAX_FACE_DATAURL_BYTES {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Ukuran foto wajah terlalu besar",
+        ));
+    }
+
+    let face_enc = encrypt_aes_gcm(trimmed_face.as_bytes(), &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi foto wajah"))?;
+
+    let mut face_embedding_bytes: Option<Vec<u8>> = None;
+    let mut new_emb_vec: Option<Vec<f32>> = None;
+    let mut face_thumb_enc: Option<Vec<u8>> = None;
+
+    if let Some(embedder) = &state.face_embedder {
+        match embedder.validate_and_embed_data_url(trimmed_face, true) {
+            Ok((vec, thumb_opt)) => {
+                face_embedding_bytes = Some(embedding_to_bytes(&vec));
+                new_emb_vec = Some(vec);
+                if let Some(thumb) = thumb_opt {
+                    face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+                }
+            }
+            Err(err) => {
+                return Err(api_error_coded(
+                    StatusCode::BAD_REQUEST,
+                    "FACE_VALIDATION_FAILED",
+                    err.to_string(),
+                ));
+            }
+        }
+    } else if let Some(thumb) = thumbnail_from_data_url(trimmed_face) {
+        face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+    }
+
+    // Check banned & duplicate residents by SFace cosine similarity
+    if let Some(ce) = &new_emb_vec {
+        let rows = sqlx::query(
+            "SELECT is_banned, ban_reason, banned_at, face_embedding \
+             FROM residents WHERE face_embedding IS NOT NULL",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| {
+            error!("anak face check db error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa wajah")
+        })?;
+
+        for r in rows {
+            let emb_bytes: Vec<u8> = r.get("face_embedding");
+            let sim = cosine_similarity(ce, &bytes_to_embedding(&emb_bytes));
+            if sim >= state.face_match_threshold {
+                let is_banned: bool = r.get("is_banned");
+                if is_banned {
+                    let reason: Option<String> = r.get("ban_reason");
+                    let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
+                    let msg = format!(
+                        "Pendaftaran ditolak karena wajah terdaftar dalam daftar ban. Alasan: {}",
+                        reason.as_deref().unwrap_or("-")
+                    );
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(ErrorBody {
+                            detail: msg.clone(),
+                            code: Some("WARGA_BANNED".to_string()),
+                            message: Some(msg),
+                            matched_by: Some("face".to_string()),
+                            similarity: Some(sim),
+                            ban_reason: reason,
+                            banned_at,
+                        }),
+                    ));
+                }
+                return Err(api_error_coded(
+                    StatusCode::CONFLICT,
+                    "FACE_ALREADY_REGISTERED",
+                    "Anak/wajah ini sudah terdaftar, silakan tanyakan ke petugas.",
+                ));
+            }
+        }
+    }
+
+    let nama_enc = encrypt_aes_gcm(nama.as_bytes(), &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi nama"))?;
+    let guardian_name_enc = body
+        .guardian_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| encrypt_aes_gcm(s.as_bytes(), &state.enc_key).ok());
+    let payload_bytes = serde_json::to_vec(&serde_json::json!({
+        "usia": body.usia,
+        "kind": "anak",
+    }))
+    .unwrap_or_else(|_| b"{}".to_vec());
+    let payload_enc = encrypt_aes_gcm(&payload_bytes, &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi data"))?;
+
+    let id = Uuid::new_v4();
+    let qr_token = format!("GW-{}", Uuid::new_v4().simple());
+    let now = Utc::now();
+
+    sqlx::query(
+        "INSERT INTO residents \
+         (id, kind, qr_token, nik_hash, nik_enc, nama_enc, age_years, guardian_name_enc, consent_guardian_at, \
+          payload_enc, face_enc, face_thumb_enc, face_embedding, registered_by, consent_at) \
+         VALUES ($1, 'anak', $2, NULL, NULL, $3, $4, $5, $6, $7, $8, $9, $10, $11, $6)",
+    )
+    .bind(id)
+    .bind(&qr_token)
+    .bind(&nama_enc)
+    .bind(body.usia)
+    .bind(&guardian_name_enc)
+    .bind(now)
+    .bind(&payload_enc)
+    .bind(&face_enc)
+    .bind(&face_thumb_enc)
+    .bind(&face_embedding_bytes)
+    .bind(registered_by)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        error!("anak insert db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan pendaftaran anak")
+    })?;
+
+    emit_event(state, "warga_registered");
+
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id": id,
+            "qr_token": qr_token,
+            "nama": nama,
+            "kind": "anak",
+            "age_years": body.usia,
+            "nik_masked": "-",
+        })),
+    ))
+}
+
+async fn create_anak(
+    State(state): State<AppState>,
+    Json(body): Json<AnakReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    insert_anak_inner(&state, body, None).await
+}
+
+async fn petugas_daftar_anak_langsung(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AnakReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_petugas(&state, &headers).await?;
+    insert_anak_inner(&state, body, Some(session.id)).await
 }
 
 async fn create_resident(
@@ -758,7 +976,7 @@ async fn lookup_warga_inner(
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
              FROM residents WHERE id = $1 OR qr_token = $2",
         )
@@ -770,7 +988,7 @@ async fn lookup_warga_inner(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         sqlx::query(
-            "SELECT id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
         )
@@ -779,7 +997,7 @@ async fn lookup_warga_inner(
         .await
     } else {
         sqlx::query(
-            "SELECT id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
              FROM residents WHERE qr_token = $1",
         )
@@ -796,9 +1014,12 @@ async fn lookup_warga_inner(
         row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Tiket QR warga tidak ditemukan"))?;
 
     let warga_id: Uuid = row.get("id");
+    let kind: String = row.get("kind");
+    let age_years: Option<i16> = row.get("age_years");
+    let guardian_name_enc: Option<Vec<u8>> = row.get("guardian_name_enc");
     let qr_token: Option<String> = row.get("qr_token");
-    let nik_hash: Vec<u8> = row.get("nik_hash");
-    let nik_enc: Vec<u8> = row.get("nik_enc");
+    let nik_hash: Option<Vec<u8>> = row.get("nik_hash");
+    let nik_enc: Option<Vec<u8>> = row.get("nik_enc");
     let nama_enc: Vec<u8> = row.get("nama_enc");
     let payload_enc: Vec<u8> = row.get("payload_enc");
     let face_enc: Option<Vec<u8>> = row.get("face_enc");
@@ -813,11 +1034,13 @@ async fn lookup_warga_inner(
     let banned_at: Option<DateTime<Utc>> = row.get("banned_at");
     let created_at: DateTime<Utc> = row.get("created_at");
 
-    let nik = String::from_utf8(
-        decrypt_aes_gcm(&nik_enc, &state.enc_key)
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal dekripsi NIK"))?,
-    )
-    .unwrap_or_default();
+    let nik: String = nik_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    let guardian_name: Option<String> = guardian_name_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
     let nama = String::from_utf8(
         decrypt_aes_gcm(&nama_enc, &state.enc_key)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal dekripsi nama"))?,
@@ -854,10 +1077,11 @@ async fn lookup_warga_inner(
 
     for b in banned_rows {
         let b_id: Uuid = b.get("id");
-        let b_nik_hash: Vec<u8> = b.get("nik_hash");
+        let b_nik_hash: Option<Vec<u8>> = b.get("nik_hash");
         let b_emb_bytes: Option<Vec<u8>> = b.get("face_embedding");
 
-        let nik_hit = b_id == warga_id || b_nik_hash == nik_hash;
+        let nik_hit = b_id == warga_id
+            || (nik_hash.is_some() && b_nik_hash.is_some() && b_nik_hash == nik_hash);
         let sim_opt: Option<f32> = match (&current_emb, &b_emb_bytes) {
             (Some(ce), Some(bb)) => {
                 let be = bytes_to_embedding(bb);
@@ -879,14 +1103,14 @@ async fn lookup_warga_inner(
 
             if score_for_rank > best_sim {
                 best_sim = score_for_rank;
-                let b_nik_enc: Vec<u8> = b.get("nik_enc");
+                let b_nik_enc: Option<Vec<u8>> = b.get("nik_enc");
                 let b_nama_enc: Vec<u8> = b.get("nama_enc");
                 let b_face_enc: Option<Vec<u8>> = b.get("face_enc");
                 let b_reason: Option<String> = b.get("ban_reason");
                 let b_banned_at: Option<DateTime<Utc>> = b.get("banned_at");
 
-                let b_nik = decrypt_aes_gcm(&b_nik_enc, &state.enc_key)
-                    .ok()
+                let b_nik = b_nik_enc
+                    .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
                     .and_then(|v| String::from_utf8(v).ok())
                     .unwrap_or_default();
                 let b_nama = decrypt_aes_gcm(&b_nama_enc, &state.enc_key)
@@ -935,8 +1159,8 @@ async fn lookup_warga_inner(
         {
             let mut best_dup_sim: f32 = state.face_match_threshold - 1e-6;
             for r in active_rows {
-                let r_nik_hash: Vec<u8> = r.get("nik_hash");
-                if r_nik_hash == nik_hash {
+                let r_nik_hash: Option<Vec<u8>> = r.get("nik_hash");
+                if nik_hash.is_some() && r_nik_hash == nik_hash {
                     continue;
                 }
                 let r_emb_bytes: Vec<u8> = r.get("face_embedding");
@@ -945,11 +1169,11 @@ async fn lookup_warga_inner(
                 if sim >= state.face_match_threshold && sim > best_dup_sim {
                     best_dup_sim = sim;
                     let r_id: Uuid = r.get("id");
-                    let r_nik_enc: Vec<u8> = r.get("nik_enc");
+                    let r_nik_enc: Option<Vec<u8>> = r.get("nik_enc");
                     let r_nama_enc: Vec<u8> = r.get("nama_enc");
                     let r_face_enc: Option<Vec<u8>> = r.get("face_enc");
-                    let r_nik = decrypt_aes_gcm(&r_nik_enc, &state.enc_key)
-                        .ok()
+                    let r_nik = r_nik_enc
+                        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
                         .and_then(|v| String::from_utf8(v).ok())
                         .unwrap_or_default();
                     let r_nama = decrypt_aes_gcm(&r_nama_enc, &state.enc_key)
@@ -1011,6 +1235,9 @@ async fn lookup_warga_inner(
 
     Ok(Json(serde_json::json!({
         "id": warga_id,
+        "kind": kind,
+        "age_years": age_years,
+        "guardian_name": guardian_name,
         "qr_token": qr_token,
         "nik": nik,
         "nama": nama,
@@ -1603,6 +1830,29 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     .execute(db)
     .await?;
 
+    // 007_anak.sql schema updates (idempotent)
+    sqlx::query(
+        "ALTER TABLE residents \
+         ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'dewasa', \
+         ADD COLUMN IF NOT EXISTS age_years SMALLINT, \
+         ADD COLUMN IF NOT EXISTS guardian_name_enc BYTEA, \
+         ADD COLUMN IF NOT EXISTS consent_guardian_at TIMESTAMPTZ, \
+         ADD COLUMN IF NOT EXISTS face_thumb_enc BYTEA",
+    )
+    .execute(db)
+    .await?;
+    let _ = sqlx::query("ALTER TABLE residents ALTER COLUMN nik_hash DROP NOT NULL")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE residents ALTER COLUMN nik_enc DROP NOT NULL")
+        .execute(db)
+        .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_residents_kind ON residents (kind)",
+    )
+    .execute(db)
+    .await;
+
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())
         .trim()
@@ -1714,6 +1964,19 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.363);
+    let require_head_turn = matches!(
+        std::env::var("REQUIRE_HEAD_TURN")
+            .unwrap_or_else(|_| "false".into())
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+    let retention_days: i64 = std::env::var("RETENTION_DAYS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&d| d > 0)
+        .unwrap_or(30);
 
     let face_embedder = FaceEmbedder::from_env().map(Arc::new);
 
@@ -1743,11 +2006,40 @@ async fn main() -> anyhow::Result<()> {
         rate_ip_per_min,
         rate_nik_per_min,
         face_match_threshold,
+        require_head_turn,
+        retention_days,
         face_embedder,
         registry,
         http_requests,
         tx_events,
     };
+
+    // UU PDP child selfie retention cleanup task
+    {
+        let cleanup_db = state.db.clone();
+        let days = state.retention_days;
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(6 * 60 * 60));
+            loop {
+                interval.tick().await;
+                let res = sqlx::query(
+                    "UPDATE residents \
+                     SET face_enc = NULL, face_thumb_enc = NULL \
+                     WHERE kind = 'anak' \
+                       AND (face_enc IS NOT NULL OR face_thumb_enc IS NOT NULL) \
+                       AND created_at < NOW() - ($1::bigint * INTERVAL '1 day')",
+                )
+                .bind(days)
+                .execute(&cleanup_db)
+                .await;
+                if let Ok(r) = res {
+                    if r.rows_affected() > 0 {
+                        info!("Retensi selfie anak: {} foto dihapus (> {} hari)", r.rows_affected(), days);
+                    }
+                }
+            }
+        });
+    }
 
     let cors = CorsLayer::new()
         .allow_origin(cors_origin.parse::<HeaderValue>()?)
@@ -1756,11 +2048,13 @@ async fn main() -> anyhow::Result<()> {
         .allow_credentials(true);
 
     let app = Router::new()
+        .route("/api/v1/config/public", get(public_config))
         .route("/api/v1/ocr/jobs", post(create_ocr_job))
         .route("/api/v1/ocr/jobs/:job_id", get(get_ocr_job))
         .route("/api/v1/ocr/jobs/:job_id/events", get(stream_ocr_job))
         .route("/api/v1/residents", post(create_resident))
         .route("/api/v1/warga/daftar", post(create_resident))
+        .route("/api/v1/warga/anak/daftar", post(create_anak))
         .route("/api/v1/warga/qr-by-nik/:nik", get(admin::public_qr_by_nik))
         .route("/api/v1/residents/:id", delete(delete_resident))
         .route("/api/v1/petugas/login", post(petugas_login))
@@ -1771,6 +2065,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/my-warga", get(admin::petugas_my_warga))
         .route("/api/v1/petugas/my-warga/:id", get(admin::petugas_my_warga_detail))
         .route("/api/v1/petugas/warga/daftar-langsung", post(petugas_daftar_langsung))
+        .route("/api/v1/petugas/warga/anak/daftar-langsung", post(petugas_daftar_anak_langsung))
         .route("/api/v1/petugas/warga/:id/checkin", post(petugas_checkin_warga))
         .route("/api/v1/petugas/warga/:id/tolak", post(petugas_tolak_warga))
         .route("/api/v1/petugas/warga/:id/verify-face", post(petugas_verify_face))
