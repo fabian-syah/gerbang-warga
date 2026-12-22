@@ -102,7 +102,8 @@ export default function AdminDashboardPage() {
     id?: string;
     username: string;
     nama: string;
-    role: "petugas" | "admin";
+    role: "petugas" | "admin" | "booth";
+    booth_name: string;
     password: string;
   } | null>(null);
 
@@ -297,12 +298,14 @@ export default function AdminDashboardPage() {
           nama: petugasModal.nama,
           password: petugasModal.password,
           role: petugasModal.role,
+          booth_name: petugasModal.role === "booth" ? petugasModal.booth_name.trim() || undefined : undefined,
         });
         setSuccessMsg("Akun petugas berhasil ditambahkan.");
       } else if (petugasModal.id) {
         await adminUpdatePetugas(token, petugasModal.id, {
           nama: petugasModal.nama,
           role: petugasModal.role,
+          booth_name: petugasModal.role === "booth" ? petugasModal.booth_name.trim() || undefined : undefined,
           password: petugasModal.password.trim() || undefined,
         });
         setSuccessMsg("Akun petugas berhasil diperbarui.");
@@ -666,6 +669,7 @@ export default function AdminDashboardPage() {
                     username: "",
                     nama: "",
                     role: "petugas",
+                    booth_name: "",
                     password: "",
                   })
                 }
@@ -688,13 +692,18 @@ export default function AdminDashboardPage() {
                         className={`rounded px-2 py-0.5 text-xs font-bold uppercase ${
                           p.role === "admin"
                             ? "bg-[#4D7CFF] text-white"
-                            : "bg-[#E2E8F0] text-[#111111]"
+                            : p.role === "booth"
+                              ? "bg-[#FFC700] text-[#111111]"
+                              : "bg-[#E2E8F0] text-[#111111]"
                         }`}
                       >
                         {p.role}
                       </span>
                     </div>
-                    <p className="font-mono text-sm text-[#475569]">@{p.username}</p>
+                    <p className="font-mono text-sm text-[#475569]">
+                      @{p.username}
+                      {p.role === "booth" && p.booth_name ? ` · ${p.booth_name}` : ""}
+                    </p>
                     <p className="mt-1 text-sm text-[#475569]">
                       Didaftarkan: <span className="font-semibold text-[#111111]">{p.total_didaftarkan ?? 0}</span>
                       {" · "}
@@ -711,6 +720,7 @@ export default function AdminDashboardPage() {
                           username: p.username,
                           nama: p.nama,
                           role: p.role,
+                          booth_name: p.booth_name ?? "",
                           password: "",
                         })
                       }
@@ -1229,15 +1239,31 @@ export default function AdminDashboardPage() {
                 onChange={(e) =>
                   setPetugasModal({
                     ...petugasModal,
-                    role: e.target.value as "petugas" | "admin",
+                    role: e.target.value as "petugas" | "admin" | "booth",
                   })
                 }
                 className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111]"
               >
                 <option value="petugas">petugas</option>
+                <option value="booth">booth</option>
                 <option value="admin">admin</option>
               </select>
             </div>
+            {petugasModal.role === "booth" && (
+              <div>
+                <label className="block text-sm font-medium text-[#111111]">
+                  Nama Booth (opsional)
+                </label>
+                <input
+                  value={petugasModal.booth_name}
+                  placeholder="Contoh: Booth Utama"
+                  onChange={(e) =>
+                    setPetugasModal({ ...petugasModal, booth_name: e.target.value })
+                  }
+                  className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111] placeholder-[#64748B]"
+                />
+              </div>
+            )}
             <div>
               <label className="block text-sm font-medium text-[#111111]">
                 Password {petugasModal.mode === "edit" && "(kosongkan jika tidak diubah)"}

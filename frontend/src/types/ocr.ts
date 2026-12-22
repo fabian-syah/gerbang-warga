@@ -61,11 +61,48 @@ export interface ResidentResponse {
   age_years?: number | null;
 }
 
+export type StaffRole = "petugas" | "admin" | "booth";
+
 export interface PetugasSession {
   id: string;
   username: string;
   nama: string;
-  role: "petugas" | "admin";
+  role: StaffRole;
+  booth_name?: string | null;
+}
+
+export interface BoothLookupResponse {
+  id: string;
+  kind: "dewasa" | "anak";
+  age_years: number | null;
+  nama: string;
+  alamat_ringkas: string | null;
+  rt_rw: string | null;
+  foto_wajah: string | null;
+  thumbnail_url: string | null;
+  nomor_undian: string | null;
+  last_checkin_at: string | null;
+  is_golden_ticket: boolean;
+  golden_ticket: boolean;
+  golden_ticket_at: string | null;
+  golden_ticket_by: string | null;
+  golden_ticket_by_id: string | null;
+  golden_ticket_by_name: string | null;
+  golden_ticket_by_role: string | null;
+  golden_ticket_booth_name: string | null;
+}
+
+export interface BoothGoldenUpdateResponse {
+  ok: boolean;
+  id: string;
+  is_golden_ticket: boolean;
+  golden_ticket: boolean;
+  golden_ticket_at: string | null;
+  golden_ticket_by: string | null;
+  golden_ticket_by_id: string | null;
+  golden_ticket_by_name: string | null;
+  golden_ticket_by_role: string | null;
+  golden_ticket_booth_name: string | null;
 }
 
 export interface AdminGoldenItem {
@@ -100,7 +137,8 @@ export interface AdminPetugasItem {
   id: string;
   username: string;
   nama: string;
-  role: "petugas" | "admin";
+  role: StaffRole;
+  booth_name?: string | null;
   created_at: string;
   total_didaftarkan?: number;
   total_discan?: number;

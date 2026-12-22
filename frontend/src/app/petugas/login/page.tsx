@@ -14,14 +14,16 @@ function getSafeNextPath(raw: string | null): string | null {
   return trimmed;
 }
 
-function getDefaultPostLoginPath(role: "petugas" | "admin"): string {
+function getDefaultPostLoginPath(role: "petugas" | "admin" | "booth"): string {
   if (typeof window !== "undefined") {
     const host = window.location.hostname.toLowerCase();
     if (host === "booth.cekwarga.my.id") return "/";
     if (host === "admin.cekwarga.my.id") return "/";
     if (host === "petugas.cekwarga.my.id") return "/";
   }
-  return role === "admin" ? "/admin" : "/petugas";
+  if (role === "admin") return "/admin";
+  if (role === "booth") return "/booth-scan";
+  return "/petugas";
 }
 
 function LoginFormContent() {

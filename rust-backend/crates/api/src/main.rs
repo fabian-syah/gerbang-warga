@@ -201,6 +201,8 @@ pub(crate) struct PetugasSession {
     pub(crate) username: String,
     pub(crate) nama: String,
     pub(crate) role: String,
+    #[serde(default)]
+    pub(crate) booth_name: Option<String>,
 }
 
 fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
@@ -317,7 +319,7 @@ async fn csrf_origin_check(
     next.run(req).await
 }
 
-pub(crate) async fn require_petugas(
+pub(crate) async fn require_any_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
@@ -330,7 +332,7 @@ pub(crate) async fn require_petugas(
 
     let token = auth_bearer
         .or_else(|| extract_token_from_cookie(headers))
-        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Silakan login petugas terlebih dahulu"))?;
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Silakan login terlebih dahulu"))?;
 
     let mut conn = state
         .redis
@@ -347,11 +349,39 @@ pub(crate) async fn require_petugas(
     Ok((token, session))
 }
 
+pub(crate) async fn require_petugas(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
+    let (token, session) = require_any_session(state, headers).await?;
+    if session.role != "petugas" && session.role != "admin" {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Akses khusus petugas atau admin",
+        ));
+    }
+    Ok((token, session))
+}
+
+pub(crate) async fn require_booth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
+    let (token, session) = require_any_session(state, headers).await?;
+    if session.role != "booth" && session.role != "admin" {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Akses khusus booth atau admin",
+        ));
+    }
+    Ok((token, session))
+}
+
 pub(crate) async fn require_admin(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
-    let (token, session) = require_petugas(state, headers).await?;
+    let (token, session) = require_any_session(state, headers).await?;
     if session.role != "admin" {
         return Err(api_error(
             StatusCode::FORBIDDEN,
@@ -1016,7 +1046,9 @@ async fn petugas_login(
         return Ok(resp);
     }
 
-    let row = sqlx::query("SELECT id, username, password_hash, nama, role FROM petugas WHERE username = $1")
+    let row = sqlx::query(
+        "SELECT id, username, password_hash, nama, role, booth_name FROM petugas WHERE username = $1",
+    )
         .bind(&username)
         .fetch_optional(&state.db)
         .await
@@ -1062,6 +1094,7 @@ async fn petugas_login(
         username: row.get("username"),
         nama: row.get("nama"),
         role: row.get("role"),
+        booth_name: row.get("booth_name"),
     };
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let sess_json = serde_json::to_string(&session)
@@ -1091,7 +1124,7 @@ async fn petugas_logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
-    if let Ok((token, _)) = require_petugas(&state, &headers).await {
+    if let Ok((token, _)) = require_any_session(&state, &headers).await {
         if let Ok(mut conn) = state.redis.get_multiplexed_async_connection().await {
             let _: Result<usize, _> = conn.del(format!("petugas:sess:{token}")).await;
         }
@@ -1108,7 +1141,7 @@ async fn petugas_me(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<PetugasSession>, (StatusCode, Json<ErrorBody>)> {
-    let (_, session) = require_petugas(&state, &headers).await?;
+    let (_, session) = require_any_session(&state, &headers).await?;
     Ok(Json(session))
 }
 
@@ -2064,6 +2097,28 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     .execute(db)
     .await;
 
+    // 009_booth_role_and_golden_attribution.sql schema updates (idempotent)
+    let _ = sqlx::query("ALTER TABLE petugas ADD COLUMN IF NOT EXISTS booth_name TEXT NULL")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE petugas DROP CONSTRAINT IF EXISTS petugas_role_check")
+        .execute(db)
+        .await;
+    let _ = sqlx::query(
+        "ALTER TABLE petugas ADD CONSTRAINT petugas_role_check CHECK (role IN ('petugas', 'admin', 'booth'))",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query(
+        "ALTER TABLE residents \
+         ADD COLUMN IF NOT EXISTS golden_ticket_by_id UUID NULL REFERENCES petugas(id) ON DELETE SET NULL, \
+         ADD COLUMN IF NOT EXISTS golden_ticket_by_name TEXT NULL, \
+         ADD COLUMN IF NOT EXISTS golden_ticket_by_role TEXT NULL, \
+         ADD COLUMN IF NOT EXISTS golden_ticket_booth_name TEXT NULL",
+    )
+    .execute(db)
+    .await;
+
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())
         .trim()
@@ -2387,6 +2442,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/warga/:id/unban", post(petugas_unban_warga))
         .route("/api/v1/petugas/kunjungan", post(petugas_create_kunjungan))
         .route("/api/v1/events/stream", get(stream_events))
+        .route("/api/v1/booth/lookup/:qr_or_id", get(admin::booth_lookup_warga))
+        .route("/api/v1/booth/warga/:id/golden", put(admin::booth_set_golden_ticket))
         .route("/api/v1/admin/golden", get(admin::admin_golden_overview))
         .route("/api/v1/admin/warga/:id/golden", put(admin::admin_set_golden_ticket))
         .route("/api/v1/admin/stats", get(admin::admin_stats))

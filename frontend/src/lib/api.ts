@@ -8,12 +8,15 @@ import type {
   AdminWargaItem,
   AnakPayload,
   AuditLogItem,
+  BoothGoldenUpdateResponse,
+  BoothLookupResponse,
   MyWargaItem,
   OcrJobResponse,
   PetugasLoginResponse,
   PetugasSession,
   ResidentPayload,
   ResidentResponse,
+  StaffRole,
   UndianPemenangItem,
   WargaDetailResponse,
 } from "@/types/ocr";
@@ -432,7 +435,13 @@ export async function adminListPetugas(_token?: string): Promise<AdminPetugasIte
 
 export async function adminCreatePetugas(
   _token: string,
-  payload: { username: string; nama: string; password: string; role: "petugas" | "admin" }
+  payload: {
+    username: string;
+    nama: string;
+    password: string;
+    role: StaffRole;
+    booth_name?: string;
+  }
 ): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/petugas`, {
@@ -450,7 +459,7 @@ export async function adminCreatePetugas(
 export async function adminUpdatePetugas(
   _token: string,
   id: string,
-  payload: { nama?: string; password?: string; role?: "petugas" | "admin" }
+  payload: { nama?: string; password?: string; role?: StaffRole; booth_name?: string }
 ): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/petugas/${encodeURIComponent(id)}`, {
@@ -661,6 +670,40 @@ export async function adminResetUndian(
     });
     if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as { ok: boolean; deleted: number };
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function boothLookupWarga(qrOrId: string): Promise<BoothLookupResponse> {
+  try {
+    const res = await fetch(
+      `${API_BASE_URL}/api/v1/booth/lookup/${encodeURIComponent(qrOrId.trim())}`,
+      { credentials: "include" }
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as BoothLookupResponse;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function boothSetGoldenTicket(
+  residentId: string,
+  isGoldenTicket: boolean
+): Promise<BoothGoldenUpdateResponse> {
+  try {
+    const res = await fetch(
+      `${API_BASE_URL}/api/v1/booth/warga/${encodeURIComponent(residentId)}/golden`,
+      {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_golden_ticket: isGoldenTicket }),
+      }
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as BoothGoldenUpdateResponse;
   } catch (err) {
     handleNetworkError(err);
   }

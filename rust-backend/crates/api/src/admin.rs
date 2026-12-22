@@ -14,7 +14,7 @@ use sqlx::Row;
 use tracing::error;
 use uuid::Uuid;
 
-use crate::{api_error, api_error_coded, emit_event, lookup_warga_inner, require_admin, require_petugas, to_hex, write_audit_log, AppState, ErrorBody};
+use crate::{api_error, api_error_coded, emit_event, lookup_warga_inner, require_admin, require_booth, require_petugas, to_hex, write_audit_log, AppState, ErrorBody};
 
 pub(crate) fn mask_name(name: &str) -> String {
     name.split_whitespace()
@@ -130,7 +130,7 @@ pub(crate) async fn admin_list_petugas(
     let (_, _) = require_admin(&state, &headers).await?;
 
     let rows = sqlx::query(
-        "SELECT p.id, p.username, p.nama, p.role, p.created_at, \
+        "SELECT p.id, p.username, p.nama, p.role, p.booth_name, p.created_at, \
                 (SELECT COUNT(*) FROM residents r WHERE r.registered_by = p.id) AS total_didaftarkan, \
                 (SELECT COUNT(DISTINCT k.warga_id) FROM kunjungan k WHERE k.petugas_id = p.id) AS total_discan \
          FROM petugas p \
@@ -150,6 +150,7 @@ pub(crate) async fn admin_list_petugas(
             let username: String = r.get("username");
             let nama: String = r.get("nama");
             let role: String = r.get("role");
+            let booth_name: Option<String> = r.get("booth_name");
             let created_at: DateTime<Utc> = r.get("created_at");
             let total_didaftarkan: i64 = r.get("total_didaftarkan");
             let total_discan: i64 = r.get("total_discan");
@@ -158,6 +159,7 @@ pub(crate) async fn admin_list_petugas(
                 "username": username,
                 "nama": nama,
                 "role": role,
+                "booth_name": booth_name,
                 "created_at": created_at,
                 "total_didaftarkan": total_didaftarkan,
                 "total_discan": total_discan,
@@ -175,6 +177,8 @@ pub(crate) struct CreatePetugasReq {
     password: String,
     #[serde(default = "default_role")]
     role: String,
+    #[serde(default)]
+    booth_name: Option<String>,
 }
 
 fn default_role() -> String {
@@ -191,6 +195,12 @@ pub(crate) async fn admin_create_petugas(
     let username = body.username.trim().to_lowercase();
     let nama = body.nama.trim();
     let role = body.role.trim().to_lowercase();
+    let booth_name: Option<String> = body
+        .booth_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
 
     if username.is_empty() || nama.is_empty() || body.password.len() < 4 {
         return Err(api_error(
@@ -198,8 +208,11 @@ pub(crate) async fn admin_create_petugas(
             "Username, nama, dan password (minimal 4 karakter) wajib diisi",
         ));
     }
-    if role != "petugas" && role != "admin" {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Role harus 'petugas' atau 'admin'"));
+    if role != "petugas" && role != "admin" && role != "booth" {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Role harus 'petugas', 'booth', atau 'admin'",
+        ));
     }
 
     let pw_hash = to_hex(
@@ -209,13 +222,14 @@ pub(crate) async fn admin_create_petugas(
     let id = Uuid::new_v4();
 
     let res = sqlx::query(
-        "INSERT INTO petugas (id, username, password_hash, nama, role) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO petugas (id, username, password_hash, nama, role, booth_name) VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id)
     .bind(&username)
     .bind(&pw_hash)
     .bind(nama)
     .bind(&role)
+    .bind(&booth_name)
     .execute(&state.db)
     .await;
 
@@ -227,6 +241,7 @@ pub(crate) async fn admin_create_petugas(
                 "username": username,
                 "nama": nama,
                 "role": role,
+                "booth_name": booth_name,
             })),
         )),
         Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
@@ -244,6 +259,8 @@ pub(crate) struct UpdatePetugasReq {
     nama: String,
     role: String,
     #[serde(default)]
+    booth_name: Option<String>,
+    #[serde(default)]
     password: Option<String>,
 }
 
@@ -257,11 +274,20 @@ pub(crate) async fn admin_update_petugas(
 
     let nama = body.nama.trim();
     let role = body.role.trim().to_lowercase();
+    let booth_name: Option<String> = body
+        .booth_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     if nama.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "Nama wajib diisi"));
     }
-    if role != "petugas" && role != "admin" {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Role harus 'petugas' atau 'admin'"));
+    if role != "petugas" && role != "admin" && role != "booth" {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Role harus 'petugas', 'booth', atau 'admin'",
+        ));
     }
 
     let res = if let Some(pw) = body.password.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -275,17 +301,21 @@ pub(crate) async fn admin_update_petugas(
             &hash_nik(pw, &state.pepper)
                 .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal hash password"))?,
         );
-        sqlx::query("UPDATE petugas SET nama = $1, role = $2, password_hash = $3 WHERE id = $4")
+        sqlx::query(
+            "UPDATE petugas SET nama = $1, role = $2, booth_name = $3, password_hash = $4 WHERE id = $5",
+        )
             .bind(nama)
             .bind(&role)
+            .bind(&booth_name)
             .bind(&pw_hash)
             .bind(id)
             .execute(&state.db)
             .await
     } else {
-        sqlx::query("UPDATE petugas SET nama = $1, role = $2 WHERE id = $3")
+        sqlx::query("UPDATE petugas SET nama = $1, role = $2, booth_name = $3 WHERE id = $4")
             .bind(nama)
             .bind(&role)
+            .bind(&booth_name)
             .bind(id)
             .execute(&state.db)
             .await
@@ -1321,10 +1351,11 @@ pub(crate) async fn admin_undian_reset(
     })))
 }
 
-// --- Admin: Manual Golden Ticket Checklist ---
+// --- Booth & Admin: Manual Golden Ticket Checklist ---
 
 #[derive(Deserialize)]
 pub(crate) struct SetGoldenTicketReq {
+    #[serde(alias = "is_golden_ticket")]
     golden_ticket: bool,
 }
 
@@ -1336,6 +1367,326 @@ fn golden_audit_action(enabled: bool) -> &'static str {
     }
 }
 
+fn effective_booth_name(session: &crate::PetugasSession) -> String {
+    session
+        .booth_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            if session.role == "admin" {
+                "Admin".to_string()
+            } else {
+                session.nama.clone()
+            }
+        })
+}
+
+/// Strictly isolated read-only lookup for `booth` (and `admin`).
+/// Never returns raw NIK, KTP photo, ban status, or admin-only fields.
+/// Safe when `face_embedding` is NULL (e.g. child registrations).
+pub(crate) async fn booth_lookup_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(key_raw): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_booth(&state, &headers).await?;
+    let key = key_raw.trim();
+    if key.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Kode QR wajib diisi"));
+    }
+
+    let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
+    let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
+        sqlx::query(
+            "SELECT id, kind, age_years, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+                    golden_ticket, golden_ticket_at, golden_ticket_by, \
+                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name \
+             FROM residents WHERE id = $1 OR qr_token = $2",
+        )
+        .bind(uuid_val)
+        .bind(key)
+        .fetch_optional(&state.db)
+        .await
+    } else if is_nik {
+        let nik_hash = hash_nik(key, &state.pepper)
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses pencarian"))?;
+        sqlx::query(
+            "SELECT id, kind, age_years, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+                    golden_ticket, golden_ticket_at, golden_ticket_by, \
+                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name \
+             FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&nik_hash)
+        .fetch_optional(&state.db)
+        .await
+    } else {
+        sqlx::query(
+            "SELECT id, kind, age_years, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+                    golden_ticket, golden_ticket_at, golden_ticket_by, \
+                    golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name \
+             FROM residents WHERE qr_token = $1",
+        )
+        .bind(key)
+        .fetch_optional(&state.db)
+        .await
+    }
+    .map_err(|e| {
+        error!("booth lookup db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencari data warga")
+    })?;
+
+    let row = row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Tiket QR warga tidak ditemukan"))?;
+
+    let warga_id: Uuid = row.get("id");
+    let kind: String = row.get("kind");
+    let age_years: Option<i16> = row.get("age_years");
+    let nama_enc: Vec<u8> = row.get("nama_enc");
+    let payload_enc: Vec<u8> = row.get("payload_enc");
+    let face_enc: Option<Vec<u8>> = row.get("face_enc");
+    let face_thumb_enc: Option<Vec<u8>> = row.get("face_thumb_enc");
+    let golden_ticket: bool = row.get("golden_ticket");
+    let golden_ticket_at: Option<DateTime<Utc>> = row.get("golden_ticket_at");
+    let golden_ticket_by: Option<String> = row.get("golden_ticket_by");
+    let golden_ticket_by_id: Option<Uuid> = row.get("golden_ticket_by_id");
+    let golden_ticket_by_name: Option<String> = row.get("golden_ticket_by_name");
+    let golden_ticket_by_role: Option<String> = row.get("golden_ticket_by_role");
+    let golden_ticket_booth_name: Option<String> = row.get("golden_ticket_booth_name");
+
+    let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+
+    let extra: serde_json::Value = decrypt_aes_gcm(&payload_enc, &state.enc_key)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let alamat = extra
+        .get("alamat")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let rt_rw = extra
+        .get("rt_rw")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let alamat_ringkas: Option<String> = match (alamat, rt_rw) {
+        (Some(a), Some(r)) => Some(format!("{a}, RT/RW {r}")),
+        (Some(a), None) => Some(a.to_string()),
+        (None, Some(r)) => Some(format!("RT/RW {r}")),
+        (None, None) => None,
+    };
+
+    let foto_wajah: Option<String> = face_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let thumbnail_url: Option<String> = face_thumb_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+
+    // Fetch latest Nomor Undian from `kunjungan.nomor_undian` (status = 'diterima')
+    let undian_row = sqlx::query(
+        "SELECT nomor_undian, waktu_masuk \
+         FROM kunjungan \
+         WHERE warga_id = $1 AND status = 'diterima' AND nomor_undian IS NOT NULL AND nomor_undian <> '' \
+         ORDER BY waktu_masuk DESC \
+         LIMIT 1",
+    )
+    .bind(warga_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        error!("booth lookup undian db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal membaca nomor undian")
+    })?;
+
+    let (nomor_undian, undian_checkin_at): (Option<String>, Option<DateTime<Utc>>) = match undian_row {
+        Some(r) => (r.get("nomor_undian"), r.get("waktu_masuk")),
+        None => (None, None),
+    };
+
+    // Fetch last check-in timestamp even if no nomor_undian was recorded
+    let last_checkin_at: Option<DateTime<Utc>> = match undian_checkin_at {
+        Some(ts) => Some(ts),
+        None => sqlx::query_scalar(
+            "SELECT waktu_masuk FROM kunjungan WHERE warga_id = $1 AND status = 'diterima' ORDER BY waktu_masuk DESC LIMIT 1",
+        )
+        .bind(warga_id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten(),
+    };
+
+    Ok(Json(serde_json::json!({
+        "id": warga_id,
+        "kind": kind,
+        "age_years": age_years,
+        "nama": nama,
+        "alamat_ringkas": alamat_ringkas,
+        "rt_rw": rt_rw,
+        "foto_wajah": foto_wajah,
+        "thumbnail_url": thumbnail_url,
+        "nomor_undian": nomor_undian,
+        "last_checkin_at": last_checkin_at,
+        "is_golden_ticket": golden_ticket,
+        "golden_ticket": golden_ticket,
+        "golden_ticket_at": golden_ticket_at,
+        "golden_ticket_by": golden_ticket_by,
+        "golden_ticket_by_id": golden_ticket_by_id,
+        "golden_ticket_by_name": golden_ticket_by_name,
+        "golden_ticket_by_role": golden_ticket_by_role,
+        "golden_ticket_booth_name": golden_ticket_booth_name,
+    })))
+}
+
+/// Strictly isolated Golden Ticket update for `booth` (and `admin`).
+/// Server automatically fills attribution from session and writes Audit Log.
+/// Blocks accidental overwrites by another booth/user with 409 Conflict.
+pub(crate) async fn booth_set_golden_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetGoldenTicketReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_booth(&state, &headers).await?;
+
+    let existing = sqlx::query(
+        "SELECT golden_ticket, golden_ticket_by_id, golden_ticket_by_name, \
+                golden_ticket_by_role, golden_ticket_booth_name, golden_ticket_at \
+         FROM residents WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        error!("booth golden fetch db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal membaca status Golden Ticket")
+    })?;
+
+    let Some(existing) = existing else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    };
+
+    let current_golden: bool = existing.get("golden_ticket");
+    let current_by_name: Option<String> = existing.get("golden_ticket_by_name");
+    let current_booth_name: Option<String> = existing.get("golden_ticket_booth_name");
+
+    if session.role == "booth" {
+        if !body.golden_ticket {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "Pencabutan Golden Ticket hanya dapat dilakukan oleh Admin.",
+            ));
+        }
+        if current_golden {
+            let who = current_by_name.unwrap_or_else(|| "petugas/admin lain".to_string());
+            let where_booth = current_booth_name
+                .map(|b| format!(" ({b})"))
+                .unwrap_or_default();
+            return Err(api_error_coded(
+                StatusCode::CONFLICT,
+                "GOLDEN_TICKET_ALREADY_GRANTED",
+                format!("Sudah dapat Golden Ticket dari {who}{where_booth}."),
+            ));
+        }
+    }
+
+    let booth_name = effective_booth_name(&session);
+    let row = if body.golden_ticket {
+        sqlx::query(
+            "UPDATE residents \
+             SET golden_ticket = TRUE, \
+                 golden_ticket_at = NOW(), \
+                 golden_ticket_by = $1, \
+                 golden_ticket_by_id = $2, \
+                 golden_ticket_by_name = $3, \
+                 golden_ticket_by_role = $4, \
+                 golden_ticket_booth_name = $5 \
+             WHERE id = $6 \
+             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by, \
+                       golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name",
+        )
+        .bind(&session.username)
+        .bind(session.id)
+        .bind(&session.nama)
+        .bind(&session.role)
+        .bind(&booth_name)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE residents \
+             SET golden_ticket = FALSE, \
+                 golden_ticket_at = NULL, \
+                 golden_ticket_by = NULL, \
+                 golden_ticket_by_id = NULL, \
+                 golden_ticket_by_name = NULL, \
+                 golden_ticket_by_role = NULL, \
+                 golden_ticket_booth_name = NULL \
+             WHERE id = $1 \
+             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by, \
+                       golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name",
+        )
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+    }
+    .map_err(|e| {
+        error!("booth set golden ticket db error: {}", e);
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal memperbarui status Golden Ticket",
+        )
+    })?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    };
+
+    let golden_ticket: bool = row.get("golden_ticket");
+    let golden_ticket_at: Option<DateTime<Utc>> = row.get("golden_ticket_at");
+    let golden_ticket_by: Option<String> = row.get("golden_ticket_by");
+    let golden_ticket_by_id: Option<Uuid> = row.get("golden_ticket_by_id");
+    let golden_ticket_by_name: Option<String> = row.get("golden_ticket_by_name");
+    let golden_ticket_by_role: Option<String> = row.get("golden_ticket_by_role");
+    let golden_ticket_booth_name: Option<String> = row.get("golden_ticket_booth_name");
+
+    write_audit_log(
+        &state.db,
+        &session,
+        golden_audit_action(golden_ticket),
+        "warga",
+        &id.to_string(),
+        Some(format!(
+            "golden_ticket={golden_ticket}; by_name={}; by_role={}; booth_name={booth_name}",
+            session.nama, session.role
+        )),
+    )
+    .await;
+
+    emit_event(&state, "golden_ticket_updated");
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "id": id,
+        "is_golden_ticket": golden_ticket,
+        "golden_ticket": golden_ticket,
+        "golden_ticket_at": golden_ticket_at,
+        "golden_ticket_by": golden_ticket_by,
+        "golden_ticket_by_id": golden_ticket_by_id,
+        "golden_ticket_by_name": golden_ticket_by_name,
+        "golden_ticket_by_role": golden_ticket_by_role,
+        "golden_ticket_booth_name": golden_ticket_booth_name,
+    })))
+}
+
 pub(crate) async fn admin_set_golden_ticket(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1343,24 +1694,43 @@ pub(crate) async fn admin_set_golden_ticket(
     Json(body): Json<SetGoldenTicketReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, session) = require_admin(&state, &headers).await?;
+    let booth_name = effective_booth_name(&session);
 
     let row = if body.golden_ticket {
         sqlx::query(
             "UPDATE residents \
-             SET golden_ticket = TRUE, golden_ticket_at = NOW(), golden_ticket_by = $1 \
-             WHERE id = $2 \
-             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by",
+             SET golden_ticket = TRUE, \
+                 golden_ticket_at = NOW(), \
+                 golden_ticket_by = $1, \
+                 golden_ticket_by_id = $2, \
+                 golden_ticket_by_name = $3, \
+                 golden_ticket_by_role = $4, \
+                 golden_ticket_booth_name = $5 \
+             WHERE id = $6 \
+             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by, \
+                       golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name",
         )
         .bind(&session.username)
+        .bind(session.id)
+        .bind(&session.nama)
+        .bind(&session.role)
+        .bind(&booth_name)
         .bind(id)
         .fetch_optional(&state.db)
         .await
     } else {
         sqlx::query(
             "UPDATE residents \
-             SET golden_ticket = FALSE, golden_ticket_at = NULL, golden_ticket_by = NULL \
+             SET golden_ticket = FALSE, \
+                 golden_ticket_at = NULL, \
+                 golden_ticket_by = NULL, \
+                 golden_ticket_by_id = NULL, \
+                 golden_ticket_by_name = NULL, \
+                 golden_ticket_by_role = NULL, \
+                 golden_ticket_booth_name = NULL \
              WHERE id = $1 \
-             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by",
+             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by, \
+                       golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name",
         )
         .bind(id)
         .fetch_optional(&state.db)
@@ -1381,6 +1751,10 @@ pub(crate) async fn admin_set_golden_ticket(
     let golden_ticket: bool = row.get("golden_ticket");
     let golden_ticket_at: Option<DateTime<Utc>> = row.get("golden_ticket_at");
     let golden_ticket_by: Option<String> = row.get("golden_ticket_by");
+    let golden_ticket_by_id: Option<Uuid> = row.get("golden_ticket_by_id");
+    let golden_ticket_by_name: Option<String> = row.get("golden_ticket_by_name");
+    let golden_ticket_by_role: Option<String> = row.get("golden_ticket_by_role");
+    let golden_ticket_booth_name: Option<String> = row.get("golden_ticket_booth_name");
 
     write_audit_log(
         &state.db,
@@ -1388,7 +1762,10 @@ pub(crate) async fn admin_set_golden_ticket(
         golden_audit_action(golden_ticket),
         "warga",
         &id.to_string(),
-        Some(format!("golden_ticket={golden_ticket}")),
+        Some(format!(
+            "golden_ticket={golden_ticket}; by_name={}; by_role={}; booth_name={booth_name}",
+            session.nama, session.role
+        )),
     )
     .await;
 
@@ -1397,9 +1774,14 @@ pub(crate) async fn admin_set_golden_ticket(
     Ok(Json(serde_json::json!({
         "ok": true,
         "id": id,
+        "is_golden_ticket": golden_ticket,
         "golden_ticket": golden_ticket,
         "golden_ticket_at": golden_ticket_at,
         "golden_ticket_by": golden_ticket_by,
+        "golden_ticket_by_id": golden_ticket_by_id,
+        "golden_ticket_by_name": golden_ticket_by_name,
+        "golden_ticket_by_role": golden_ticket_by_role,
+        "golden_ticket_booth_name": golden_ticket_booth_name,
     })))
 }
 
@@ -1411,7 +1793,8 @@ pub(crate) async fn admin_golden_overview(
 
     let rows = sqlx::query(
         "SELECT id, kind, age_years, qr_token, nik_enc, nama_enc, \
-                golden_ticket, golden_ticket_at, golden_ticket_by \
+                golden_ticket, golden_ticket_at, golden_ticket_by, \
+                golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name \
          FROM residents \
          WHERE golden_ticket = TRUE \
          ORDER BY golden_ticket_at DESC NULLS LAST",
@@ -1452,6 +1835,10 @@ pub(crate) async fn admin_golden_overview(
             .unwrap_or_default();
         let golden_ticket_at: Option<DateTime<Utc>> = r.get("golden_ticket_at");
         let golden_ticket_by: Option<String> = r.get("golden_ticket_by");
+        let golden_ticket_by_id: Option<Uuid> = r.get("golden_ticket_by_id");
+        let golden_ticket_by_name: Option<String> = r.get("golden_ticket_by_name");
+        let golden_ticket_by_role: Option<String> = r.get("golden_ticket_by_role");
+        let golden_ticket_booth_name: Option<String> = r.get("golden_ticket_booth_name");
 
         items.push(serde_json::json!({
             "id": id,
@@ -1463,6 +1850,10 @@ pub(crate) async fn admin_golden_overview(
             "golden_ticket": true,
             "golden_ticket_at": golden_ticket_at,
             "golden_ticket_by": golden_ticket_by,
+            "golden_ticket_by_id": golden_ticket_by_id,
+            "golden_ticket_by_name": golden_ticket_by_name,
+            "golden_ticket_by_role": golden_ticket_by_role,
+            "golden_ticket_booth_name": golden_ticket_booth_name,
         }));
     }
 
