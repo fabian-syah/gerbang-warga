@@ -22,6 +22,7 @@ function formatWaktu(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString("id-ID", {
+    timeZone: "Asia/Jakarta",
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -315,11 +316,6 @@ export default function BoothScanPage() {
                     >
                       {warga.kind === "anak" ? "Anak" : "Dewasa"}
                     </span>
-                    {warga.kind === "anak" && warga.age_years != null && (
-                      <span className="inline-block rounded border-2 border-[#111111] bg-[#FFF6E0] px-2 py-0.5 text-xs font-extrabold text-[#111111]">
-                        {warga.age_years} tahun
-                      </span>
-                    )}
                   </div>
 
                   <p className="font-display text-2xl font-extrabold leading-tight text-[#111111]">
@@ -381,10 +377,9 @@ export default function BoothScanPage() {
                       Belum ada nomor undian
                     </span>
                     <p className="text-xs font-bold text-[#475569]">
-                      Warga belum tercatat check-in petugas.
                       {warga.last_checkin_at
-                        ? ` Check-in terakhir: ${formatWaktu(warga.last_checkin_at)}`
-                        : ""}
+                        ? `Nomor undian belum diisi saat check-in. Check-in terakhir: ${formatWaktu(warga.last_checkin_at)} WIB.`
+                        : "Warga belum tercatat check-in petugas."}
                     </p>
                   </div>
                 )}
