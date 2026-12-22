@@ -1925,21 +1925,19 @@ async fn stream_events(
         if let Some(data) = first {
             return Some((Ok::<Event, Infallible>(Event::default().data(data)), (rx, None, guard)));
         }
-        loop {
-            match rx.recv().await {
-                Ok(msg) => {
-                    return Some((Ok::<Event, Infallible>(Event::default().data(msg)), (rx, None, guard)));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let sync_msg = serde_json::json!({
-                        "type": "resync",
-                        "ts": Utc::now().to_rfc3339(),
-                    })
-                    .to_string();
-                    return Some((Ok::<Event, Infallible>(Event::default().data(sync_msg)), (rx, None, guard)));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+        match rx.recv().await {
+            Ok(msg) => {
+                Some((Ok::<Event, Infallible>(Event::default().data(msg)), (rx, None, guard)))
             }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                let sync_msg = serde_json::json!({
+                    "type": "resync",
+                    "ts": Utc::now().to_rfc3339(),
+                })
+                .to_string();
+                Some((Ok::<Event, Infallible>(Event::default().data(sync_msg)), (rx, None, guard)))
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
         }
     });
 
