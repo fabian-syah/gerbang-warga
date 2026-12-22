@@ -839,104 +839,20 @@ async fn insert_anak_inner(
         ));
     }
 
+    // Validate image bytes can actually be decoded without running any ML/ONNX model.
+    if face::decode_data_url(trimmed_face).is_err() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "File foto wajah tidak valid atau rusak. Silakan ambil ulang.",
+        ));
+    }
+
     let face_enc = encrypt_aes_gcm(trimmed_face.as_bytes(), &state.enc_key)
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi foto wajah"))?;
 
-    let mut face_embedding_bytes: Option<Vec<u8>> = None;
-    let mut new_emb_vec: Option<Vec<f32>> = None;
-    let mut face_thumb_enc: Option<Vec<u8>> = None;
-
-    if let Some(embedder) = &state.face_embedder {
-        let _permit = state
-            .face_semaphore
-            .acquire()
-            .await
-            .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
-        let emb_arc = Arc::clone(embedder);
-        let data_owned = trimmed_face.to_string();
-        let require_det = state.require_face_detection;
-        let res = tokio::task::spawn_blocking(move || {
-            emb_arc.validate_and_embed_data_url(&data_owned, require_det)
-        })
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses wajah"))?;
-        match res {
-            Ok((vec, thumb_opt)) => {
-                face_embedding_bytes = Some(embedding_to_bytes(&vec));
-                new_emb_vec = Some(vec);
-                if let Some(thumb) = thumb_opt {
-                    face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
-                }
-            }
-            Err(err) => {
-                if require_det {
-                    return Err(api_error_coded(
-                        StatusCode::BAD_REQUEST,
-                        "FACE_VALIDATION_FAILED",
-                        err.to_string(),
-                    ));
-                }
-                warn!("Validasi wajah anak dilewati (REQUIRE_FACE_DETECTION=false): {}", err);
-                if let Some(thumb) = thumbnail_from_data_url(trimmed_face) {
-                    face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
-                }
-            }
-        }
-    } else if let Some(thumb) = thumbnail_from_data_url(trimmed_face) {
-        face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
-    }
-
-    // Check banned & duplicate residents against in-memory embedding cache (never logs embeddings)
-    if let Some(ce) = &new_emb_vec {
-        let hit: Option<(bool, f32, Uuid)> = {
-            let cache = state.embedding_cache.read().await;
-            let mut found = None;
-            for entry in cache.iter() {
-                let sim = cosine_similarity(ce, &entry.embedding);
-                if sim >= state.face_match_threshold {
-                    found = Some((entry.is_banned, sim, entry.id));
-                    if entry.is_banned {
-                        break;
-                    }
-                }
-            }
-            found
-        };
-
-        if let Some((is_banned, sim, matched_id)) = hit {
-            if is_banned {
-                let ban_row = sqlx::query("SELECT ban_reason, banned_at FROM residents WHERE id = $1")
-                    .bind(matched_id)
-                    .fetch_optional(&state.db)
-                    .await
-                    .ok()
-                    .flatten();
-                let reason: Option<String> = ban_row.as_ref().and_then(|r| r.get("ban_reason"));
-                let banned_at: Option<DateTime<Utc>> = ban_row.as_ref().and_then(|r| r.get("banned_at"));
-                let msg = format!(
-                    "Pendaftaran ditolak karena wajah terdaftar dalam daftar ban. Alasan: {}",
-                    reason.as_deref().unwrap_or("-")
-                );
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(ErrorBody {
-                        detail: msg.clone(),
-                        code: Some("WARGA_BANNED".to_string()),
-                        message: Some(msg),
-                        matched_by: Some("face".to_string()),
-                        similarity: Some(sim),
-                        ban_reason: reason,
-                        banned_at,
-                    }),
-                ));
-            }
-            return Err(api_error_coded(
-                StatusCode::CONFLICT,
-                "FACE_ALREADY_REGISTERED",
-                "Anak/wajah ini sudah terdaftar, silakan tanyakan ke petugas.",
-            ));
-        }
-    }
+    let face_thumb_enc: Option<Vec<u8>> = thumbnail_from_data_url(trimmed_face)
+        .and_then(|thumb| encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok());
+    let face_embedding_bytes: Option<Vec<u8>> = None;
 
     let nama_enc = encrypt_aes_gcm(nama.as_bytes(), &state.enc_key)
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi nama"))?;
@@ -981,15 +897,6 @@ async fn insert_anak_inner(
         error!("anak insert db error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan pendaftaran anak")
     })?;
-
-    if let Some(emb) = new_emb_vec {
-        let mut cache = state.embedding_cache.write().await;
-        cache.push(CachedEmbedding {
-            id,
-            is_banned: false,
-            embedding: emb,
-        });
-    }
 
     emit_event(state, "warga_registered");
 

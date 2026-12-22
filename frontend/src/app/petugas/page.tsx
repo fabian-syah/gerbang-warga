@@ -709,17 +709,23 @@ function PetugasDashboardContent() {
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVerifyPhoto(null);
-                    setVerifyResult(null);
-                    setShowVerifyModal(true);
-                  }}
-                  className="min-h-[48px] w-full rounded-lg bg-[#4D7CFF] px-3 py-2 text-sm font-semibold text-white hover:opacity-90"
-                >
-                  Verifikasi Wajah
-                </button>
+                {warga.kind === "anak" ? (
+                  <div className="rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] px-3 py-2 text-center text-xs font-bold text-[#111111]">
+                    Verifikasi Visual Manual (cocokkan foto anak secara langsung)
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerifyPhoto(null);
+                      setVerifyResult(null);
+                      setShowVerifyModal(true);
+                    }}
+                    className="min-h-[48px] w-full rounded-lg bg-[#4D7CFF] px-3 py-2 text-sm font-semibold text-white hover:opacity-90"
+                  >
+                    Verifikasi Wajah
+                  </button>
+                )}
               </div>
 
               <div className="flex-1 space-y-3">

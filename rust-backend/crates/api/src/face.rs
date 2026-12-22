@@ -128,16 +128,16 @@ impl FaceEmbedder {
         self.det_session.is_some()
     }
 
-    /// Detect all faces using YuNet (320x320 input) with IoU NMS deduplication.
+    /// Detect all faces using YuNet (640x640 input) with IoU NMS deduplication.
     pub fn detect_faces(&self, rgb: &RgbImage) -> Vec<DetectedFace> {
         let Some(det_mutex) = self.det_session.as_ref() else {
             return Vec::new();
         };
         let (orig_w, orig_h) = rgb.dimensions();
-        let det_size = 320u32;
+        let det_size = 640u32;
         let resized = image::imageops::resize(rgb, det_size, det_size, FilterType::Triangle);
 
-        // YuNet expects [1, 3, 320, 320] float32 in BGR order [0..255]
+        // YuNet (face_detection_yunet_2023mar.onnx) expects [1, 3, 640, 640] float32 in BGR order [0..255]
         let plane = (det_size * det_size) as usize;
         let mut input = vec![0.0f32; 3 * plane];
         for y in 0..det_size {
