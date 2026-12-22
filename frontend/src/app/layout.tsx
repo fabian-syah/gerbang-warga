@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Gerbang Warga — Pendaftaran & Tiket QR",
-  description: "Foto KTP dan wajah untuk pendaftaran warga dan pembuatan tiket QR masuk.",
+  title: "Gerbang Warga — Pendaftaran & Tiket QR Emas",
+  description:
+    "Pendaftaran warga dewasa (KTP) dan anak, tiket QR, check-in booth, dan undian berhadiah.",
 };
 
 export default function RootLayout({
@@ -13,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="id">
-      <body className="min-h-screen bg-[#F8FAFC] font-sans text-base text-[#0F172A] antialiased">
+      <body className="min-h-screen bg-[#FFF6E0] font-sans text-base text-[#111111] antialiased">
         {children}
       </body>
     </html>

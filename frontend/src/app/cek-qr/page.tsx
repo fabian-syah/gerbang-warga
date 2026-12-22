@@ -55,23 +55,23 @@ function CekQrContent() {
   }
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] px-4 py-8 sm:px-6 sm:py-12">
+    <main className="min-h-screen bg-[#FFF6E0] px-4 py-8 sm:px-6 sm:py-12">
       <div className="mx-auto w-full max-w-md space-y-6">
-        <div className="rounded-xl border border-[#CBD5E1] bg-white p-6 sm:p-8">
-          <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
+        <div className="nb-card bg-white p-6 sm:p-8">
+          <span className="inline-block rounded-md border-2 border-[#111111] bg-[#FFC700] px-2.5 py-0.5 text-xs font-extrabold uppercase tracking-wide text-[#111111]">
             Gerbang Warga
-          </p>
-          <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">
+          </span>
+          <h1 className="mt-2 font-display text-2xl font-extrabold text-[#111111]">
             Cek & Download QR
           </h1>
-          <p className="mt-1.5 text-base text-[#475569]">
-            Lupa tiket QR Anda? Masukkan 16 digit NIK yang sudah terdaftar untuk mengunduh ulang QR.
+          <p className="mt-1.5 text-base font-medium text-[#111111]/80">
+            Lupa tiket QR Anda? Masukkan 16 digit NIK yang sudah terdaftar untuk mengunduh ulang QR (khusus dewasa).
           </p>
 
           {errorMsg && (
             <div
               role="alert"
-              className="mt-5 rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] px-4 py-3 text-base text-[#991B1B]"
+              className="mt-5 rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-4 py-3 text-base font-bold text-white"
             >
               {errorMsg}
             </div>
@@ -79,7 +79,7 @@ function CekQrContent() {
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <div>
-              <label htmlFor="nik-input" className="block text-base font-medium text-[#0F172A]">
+              <label htmlFor="nik-input" className="block text-base font-bold text-[#111111]">
                 NIK (16 digit)
               </label>
               <input
@@ -91,45 +91,51 @@ function CekQrContent() {
                 value={nik}
                 onChange={(e) => setNik(e.target.value.replace(/\D/g, ""))}
                 placeholder="317205..."
-                className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 font-mono text-base text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                className="nb-input mt-1.5 w-full px-4 py-2.5 font-mono text-base font-bold focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
               />
             </div>
 
             <button
               type="submit"
               disabled={busy}
-              className="min-h-[52px] w-full rounded-lg bg-[#2563EB] px-5 py-3 text-base font-semibold text-white hover:bg-[#1D4ED8] disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+              className="nb-btn min-h-[52px] w-full bg-[#4D7CFF] px-5 py-3 text-base font-extrabold text-white disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none"
             >
               {busy ? "Mencari..." : "Tampilkan QR Saya"}
             </button>
           </form>
 
           {result && (
-            <div className="mt-6 border-t border-[#CBD5E1] pt-6 text-center">
-              <p className="text-sm text-[#475569]">Nama (tersamar demi privasi)</p>
-              <p className="mt-1 text-xl font-bold text-[#0F172A]">{result.nama_masked}</p>
+            <div className="mt-6 rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-5 text-center shadow-[4px_4px_0_#111111]">
+              <p className="text-xs font-extrabold uppercase text-[#111111]/80">
+                Nama (tersamar demi privasi)
+              </p>
+              <p className="mt-1 font-display text-xl font-extrabold text-[#111111]">
+                {result.nama_masked}
+              </p>
 
-              <div className="my-5 inline-block rounded-xl border-2 border-[#CBD5E1] bg-white p-3">
+              <div className="my-4 border-t-[3px] border-dashed border-[#111111]" />
+
+              <div className="my-4 inline-block rounded-[12px] border-[3px] border-[#111111] bg-white p-3">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={result.qr_img} alt="Tiket QR Warga" className="h-60 w-60" />
+                <img src={result.qr_img} alt="Tiket QR Warga" className="h-56 w-56" />
               </div>
 
               <button
                 type="button"
                 onClick={() => void downloadQrPng(result.qr_token, result.nama_masked)}
-                className="min-h-[52px] w-full rounded-lg bg-[#059669] px-5 py-3 text-base font-semibold text-white hover:bg-[#047857]"
+                className="nb-btn min-h-[52px] w-full bg-[#2FD27A] px-5 py-3 text-base font-extrabold text-[#111111]"
               >
                 Download QR (PNG)
               </button>
             </div>
           )}
 
-          <div className="mt-6 border-t border-[#CBD5E1] pt-4 text-center">
+          <div className="mt-6 border-t-[3px] border-dashed border-[#111111] pt-4 text-center">
             <Link
               href="/"
-              className="inline-flex min-h-[48px] items-center justify-center text-base font-medium text-[#475569] hover:text-[#0F172A]"
+              className="inline-flex min-h-[48px] items-center justify-center text-base font-bold text-[#111111] hover:underline"
             >
-              Kembali ke Pendaftaran Warga
+              Kembali ke Beranda
             </Link>
           </div>
         </div>
@@ -142,8 +148,10 @@ export default function CekQrPage() {
   return (
     <Suspense
       fallback={
-        <main className="min-h-screen bg-[#F8FAFC] px-4 py-12 text-center text-base text-[#475569]">
-          Memuat halaman...
+        <main className="flex min-h-screen items-center justify-center bg-[#FFF6E0] px-4 py-12">
+          <div className="nb-card bg-white px-6 py-4 text-base font-bold text-[#111111]">
+            Memuat halaman...
+          </div>
         </main>
       }
     >

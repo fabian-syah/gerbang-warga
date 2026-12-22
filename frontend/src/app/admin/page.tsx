@@ -11,6 +11,7 @@ import {
   adminDeleteUndianWinner,
   adminDeleteWarga,
   adminDrawUndian,
+  adminGetGolden,
   adminGetUndian,
   adminListAuditLogs,
   adminListBans,
@@ -18,6 +19,7 @@ import {
   adminListPetugas,
   adminListWarga,
   adminResetUndian,
+  adminSetGoldenTicket,
   adminUnbanWarga,
   adminUpdatePetugas,
   adminUpdateWarga,
@@ -31,6 +33,7 @@ import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { downloadQrPng } from "@/lib/qr";
 import type {
   AdminBanItem,
+  AdminGoldenOverview,
   AdminLogItem,
   AdminPetugasItem,
   AdminStats,
@@ -41,7 +44,7 @@ import type {
   UndianPemenangItem,
 } from "@/types/ocr";
 
-type Tab = "ringkasan" | "warga" | "petugas" | "bans" | "logs" | "undian" | "audit";
+type Tab = "ringkasan" | "warga" | "petugas" | "bans" | "logs" | "undian" | "golden" | "audit";
 
 function formatTanggalIndo(iso: string | null): string {
   if (!iso) return "-";
@@ -71,6 +74,9 @@ export default function AdminDashboardPage() {
   const [wargaItems, setWargaItems] = useState<AdminWargaItem[]>([]);
   const [wargaQuery, setWargaQuery] = useState("");
   const [wargaBanFilter, setWargaBanFilter] = useState<"all" | "banned" | "active">("all");
+  const [wargaKindFilter, setWargaKindFilter] = useState<"all" | "dewasa" | "anak">("all");
+  const [wargaGoldenFilter, setWargaGoldenFilter] = useState<"all" | "golden" | "regular">("all");
+  const [goldenDrafts, setGoldenDrafts] = useState<Record<string, boolean>>({});
   const [petugasItems, setPetugasItems] = useState<AdminPetugasItem[]>([]);
   const [banItems, setBanItems] = useState<AdminBanItem[]>([]);
   const [logItems, setLogItems] = useState<AdminLogItem[]>([]);
@@ -86,6 +92,9 @@ export default function AdminDashboardPage() {
   const [drawPreview, setDrawPreview] = useState<{ nomor_undian: string; nama: string } | null>(null);
   const [lastWinner, setLastWinner] = useState<UndianPemenangItem | null>(null);
   const rollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Golden ticket checklist state
+  const [goldenData, setGoldenData] = useState<AdminGoldenOverview | null>(null);
 
   // Modals
   const [petugasModal, setPetugasModal] = useState<{
@@ -106,6 +115,8 @@ export default function AdminDashboardPage() {
     kel_desa: string;
     kecamatan: string;
     pekerjaan: string;
+    golden_ticket: boolean;
+    initial_golden_ticket: boolean;
   } | null>(null);
 
   const [banModal, setBanModal] = useState<{ id: string; nama: string; reason: string } | null>(
@@ -113,13 +124,8 @@ export default function AdminDashboardPage() {
   );
 
   useEffect(() => {
-    const saved = getPetugasToken();
-    if (!saved) {
-      router.replace("/petugas/login");
-      return;
-    }
-    setToken(saved);
-    getPetugasMe(saved)
+    setToken("cookie");
+    getPetugasMe()
       .then((me) => {
         if (me.role !== "admin") {
           router.replace("/petugas");
@@ -128,8 +134,7 @@ export default function AdminDashboardPage() {
         setSession(me);
       })
       .catch(() => {
-        clearPetugasToken();
-        router.replace("/petugas/login");
+        router.replace("/petugas/login?next=/admin");
       })
       .finally(() => setLoadingAuth(false));
   }, [router]);
@@ -143,11 +148,18 @@ export default function AdminDashboardPage() {
         } else if (activeTab === "warga") {
           const bannedParam =
             wargaBanFilter === "all" ? null : wargaBanFilter === "banned";
+          const goldenParam =
+            wargaGoldenFilter === "all" ? null : wargaGoldenFilter === "golden";
           const data = await adminListWarga(authToken, {
             q: wargaQuery,
             banned: bannedParam,
+            kind: wargaKindFilter,
+            golden: goldenParam,
           });
           setWargaItems(data.items);
+          setGoldenDrafts(
+            Object.fromEntries(data.items.map((item) => [item.id, Boolean(item.golden_ticket)]))
+          );
         } else if (activeTab === "petugas") {
           setPetugasItems(await adminListPetugas(authToken));
         } else if (activeTab === "bans") {
@@ -158,6 +170,8 @@ export default function AdminDashboardPage() {
           );
         } else if (activeTab === "undian") {
           setUndianData(await adminGetUndian(authToken));
+        } else if (activeTab === "golden") {
+          setGoldenData(await adminGetGolden(authToken));
         } else if (activeTab === "audit") {
           setAuditItems(await adminListAuditLogs(authToken));
         }
@@ -165,7 +179,7 @@ export default function AdminDashboardPage() {
         setErrorMsg(err instanceof Error ? err.message : "Gagal memuat data.");
       }
     },
-    [wargaQuery, wargaBanFilter, logStatus, logDate]
+    [wargaQuery, wargaBanFilter, wargaKindFilter, wargaGoldenFilter, logStatus, logDate]
   );
 
   useEffect(() => {
@@ -185,7 +199,7 @@ export default function AdminDashboardPage() {
     void loadTabData(tab, token);
   }, [token, session, tab, loadTabData]);
 
-  const { isLive } = useRealtimeEvents(token && session ? token : null, handleRealtimeEvent);
+  const { isLive } = useRealtimeEvents(Boolean(session), handleRealtimeEvent);
 
   async function handleDrawUndian() {
     if (!token || drawing) return;
@@ -315,6 +329,9 @@ export default function AdminDashboardPage() {
         kecamatan: wargaEditModal.kecamatan,
         pekerjaan: wargaEditModal.pekerjaan,
       });
+      if (wargaEditModal.golden_ticket !== wargaEditModal.initial_golden_ticket) {
+        await adminSetGoldenTicket(token, wargaEditModal.id, wargaEditModal.golden_ticket);
+      }
       setWargaEditModal(null);
       setSuccessMsg("Data warga berhasil diperbarui.");
       await loadTabData("warga", token);
@@ -340,7 +357,7 @@ export default function AdminDashboardPage() {
 
   if (loadingAuth) {
     return (
-      <main className="min-h-screen bg-[#F8FAFC] px-4 py-12 text-center text-base text-[#475569]">
+      <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-12 text-center text-base text-[#475569]">
         Memuat dashboard admin...
       </main>
     );
@@ -349,29 +366,29 @@ export default function AdminDashboardPage() {
   if (!session) return null;
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] px-4 py-6 sm:px-6 sm:py-10">
+    <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-6 sm:px-6 sm:py-10">
       <div className="mx-auto w-full max-w-6xl space-y-6">
-        <header className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+        <header className="nb-card bg-white p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
+                <p className="text-sm font-semibold uppercase tracking-wide text-[#111111]">
                   Gerbang Warga — Admin
                 </p>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                     isLive
                       ? "border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46]"
-                      : "border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B]"
+                      : "border-[#111111] bg-[#F1F5F9] text-[#64748B]"
                   }`}
                 >
                   <span
-                    className={`h-2 w-2 rounded-full ${isLive ? "bg-[#059669]" : "bg-[#94A3B8]"}`}
+                    className={`h-2 w-2 rounded-full ${isLive ? "bg-[#2FD27A]" : "bg-[#94A3B8]"}`}
                   />
                   {isLive ? "Live" : "Offline"}
                 </span>
               </div>
-              <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">
+              <h1 className="mt-1 text-2xl font-bold text-[#111111]">
                 Dashboard Admin
               </h1>
               <p className="text-sm text-[#475569]">Masuk sebagai {session.nama}</p>
@@ -379,14 +396,14 @@ export default function AdminDashboardPage() {
             <div className="flex flex-wrap gap-3">
               <Link
                 href="/petugas"
-                className="inline-flex min-h-[48px] items-center justify-center rounded-lg border border-[#2563EB] bg-white px-4 py-2 text-base font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+                className="inline-flex min-h-[48px] items-center justify-center rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base font-semibold text-[#111111] hover:bg-[#EFF6FF]"
               >
                 Buka Scanner Petugas
               </Link>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base font-medium text-[#111111] hover:bg-[#F1F5F9]"
               >
                 Keluar
               </button>
@@ -402,6 +419,7 @@ export default function AdminDashboardPage() {
                 ["bans", "Daftar Ban"],
                 ["logs", "Log Kunjungan"],
                 ["undian", "Undian"],
+                ["golden", "Golden Ticket"],
                 ["audit", "Audit Log"],
               ] as [Tab, string][]
             ).map(([key, label]) => (
@@ -415,8 +433,8 @@ export default function AdminDashboardPage() {
                 }}
                 className={`min-h-[48px] rounded-lg border px-4 py-2 text-base font-semibold ${
                   tab === key
-                    ? "border-[#2563EB] bg-[#2563EB] text-white"
-                    : "border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]"
+                    ? "border-[#111111] bg-[#4D7CFF] text-white"
+                    : "border-[#111111] bg-[#FFF6E0] text-[#111111] hover:bg-[#F1F5F9]"
                 }`}
               >
                 {label}
@@ -438,8 +456,10 @@ export default function AdminDashboardPage() {
 
         {/* TAB 1: RINGKASAN */}
         {tab === "ringkasan" && (
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <StatCard label="Total Warga" value={stats?.total_warga ?? 0} />
+            <StatCard label="Warga Dewasa (KTP)" value={stats?.total_dewasa ?? 0} />
+            <StatCard label="Warga Anak" value={stats?.total_anak ?? 0} />
             <StatCard label="Kunjungan Hari Ini" value={stats?.kunjungan_hari_ini ?? 0} />
             <StatCard label="Total Warga Di-ban" value={stats?.total_banned ?? 0} danger />
             <StatCard label="Total Petugas" value={stats?.total_petugas ?? 0} />
@@ -448,25 +468,47 @@ export default function AdminDashboardPage() {
 
         {/* TAB 2: WARGA */}
         {tab === "warga" && (
-          <section className="space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <section className="space-y-4 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             <div className="flex flex-col gap-3 sm:flex-row">
               <input
                 type="text"
                 value={wargaQuery}
                 onChange={(e) => setWargaQuery(e.target.value)}
                 placeholder="Cari Nama atau NIK..."
-                className="min-h-[48px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base text-[#0F172A]"
+                className="min-h-[48px] flex-1 rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
               />
+              <select
+                value={wargaKindFilter}
+                onChange={(e) =>
+                  setWargaKindFilter(e.target.value as "all" | "dewasa" | "anak")
+                }
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
+              >
+                <option value="all">Semua Kategori</option>
+                <option value="dewasa">Dewasa (KTP)</option>
+                <option value="anak">Anak</option>
+              </select>
               <select
                 value={wargaBanFilter}
                 onChange={(e) =>
                   setWargaBanFilter(e.target.value as "all" | "banned" | "active")
                 }
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base text-[#0F172A]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
               >
                 <option value="all">Semua Status</option>
                 <option value="active">Aktif</option>
                 <option value="banned">Di-ban</option>
+              </select>
+              <select
+                value={wargaGoldenFilter}
+                onChange={(e) =>
+                  setWargaGoldenFilter(e.target.value as "all" | "golden" | "regular")
+                }
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
+              >
+                <option value="all">Semua Tiket</option>
+                <option value="golden">Golden Ticket</option>
+                <option value="regular">Bukan Golden</option>
               </select>
             </div>
 
@@ -477,18 +519,29 @@ export default function AdminDashboardPage() {
                 wargaItems.map((w) => (
                   <div
                     key={w.id}
-                    className="flex flex-col gap-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 lg:flex-row lg:items-center lg:justify-between"
+                    className="flex flex-col gap-3 rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-4 lg:flex-row lg:items-center lg:justify-between"
                   >
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-lg font-bold text-[#0F172A]">{w.nama}</p>
+                        <p className="text-lg font-bold text-[#111111]">{w.nama}</p>
+                        <span
+                          className={`rounded px-2 py-0.5 text-xs font-bold uppercase ${
+                            w.kind === "anak"
+                              ? "bg-[#4D7CFF] text-white"
+                              : "bg-[#E2E8F0] text-[#111111]"
+                          }`}
+                        >
+                          {w.kind === "anak" ? `Anak${w.age_years ? ` (${w.age_years} th)` : ""}` : "Dewasa"}
+                        </span>
                         {w.is_banned && (
-                          <span className="rounded bg-[#DC2626] px-2 py-0.5 text-xs font-bold text-white">
+                          <span className="rounded bg-[#FF4D4D] px-2 py-0.5 text-xs font-bold text-white">
                             DI-BAN
                           </span>
                         )}
                       </div>
-                      <p className="font-mono text-base text-[#475569]">{w.nik}</p>
+                      <p className="font-mono text-base text-[#475569]">
+                        {w.nik || (w.kind === "anak" ? "Tanpa NIK (Anak)" : "-")}
+                      </p>
                       {w.is_banned && w.ban_reason && (
                         <p className="text-sm text-[#991B1B]">Alasan: {w.ban_reason}</p>
                       )}
@@ -498,11 +551,47 @@ export default function AdminDashboardPage() {
                         <button
                           type="button"
                           onClick={() => void downloadQrPng(w.qr_token!, w.nama)}
-                          className="min-h-[44px] rounded-lg border border-[#2563EB] bg-white px-3 text-sm font-semibold text-[#2563EB]"
+                          className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-sm font-semibold text-[#111111]"
                         >
                           Download QR
                         </button>
                       )}
+                      <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border-2 border-[#111111] bg-[#FFC700] px-3 text-sm font-bold text-[#111111]">
+                        <input
+                          type="checkbox"
+                          checked={goldenDrafts[w.id] ?? Boolean(w.golden_ticket)}
+                          onChange={(e) =>
+                            setGoldenDrafts((prev) => ({ ...prev, [w.id]: e.target.checked }))
+                          }
+                          className="h-4 w-4 accent-[#111111]"
+                        />
+                        Golden Ticket
+                      </label>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!token) return;
+                          const nextVal = goldenDrafts[w.id] ?? Boolean(w.golden_ticket);
+                          try {
+                            await adminSetGoldenTicket(token, w.id, nextVal);
+                            setSuccessMsg(
+                              nextVal
+                                ? `Golden Ticket disimpan untuk ${w.nama}.`
+                                : `Golden Ticket dicabut dari ${w.nama}.`
+                            );
+                            await loadTabData("warga", token);
+                          } catch (err) {
+                            setErrorMsg(
+                              err instanceof Error
+                                ? err.message
+                                : "Gagal menyimpan status Golden Ticket."
+                            );
+                          }
+                        }}
+                        className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-[#2FD27A] px-3 text-sm font-bold text-[#111111]"
+                      >
+                        Simpan
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
@@ -515,9 +604,11 @@ export default function AdminDashboardPage() {
                             kel_desa: w.biodata.kel_desa || "",
                             kecamatan: w.biodata.kecamatan || "",
                             pekerjaan: w.biodata.pekerjaan || "",
+                            golden_ticket: Boolean(w.golden_ticket),
+                            initial_golden_ticket: Boolean(w.golden_ticket),
                           })
                         }
-                        className="min-h-[44px] rounded-lg border border-[#CBD5E1] bg-white px-3 text-sm font-semibold text-[#0F172A]"
+                        className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-sm font-semibold text-[#111111]"
                       >
                         Edit
                       </button>
@@ -530,7 +621,7 @@ export default function AdminDashboardPage() {
                             setSuccessMsg("Ban berhasil dicabut.");
                             await loadTabData("warga", token);
                           }}
-                          className="min-h-[44px] rounded-lg border border-[#059669] bg-white px-3 text-sm font-semibold text-[#059669]"
+                          className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-sm font-semibold text-[#111111]"
                         >
                           Unban
                         </button>
@@ -538,7 +629,7 @@ export default function AdminDashboardPage() {
                         <button
                           type="button"
                           onClick={() => setBanModal({ id: w.id, nama: w.nama, reason: "" })}
-                          className="min-h-[44px] rounded-lg bg-[#DC2626] px-3 text-sm font-semibold text-white"
+                          className="min-h-[44px] rounded-lg bg-[#FF4D4D] px-3 text-sm font-semibold text-white"
                         >
                           Ban
                         </button>
@@ -551,7 +642,7 @@ export default function AdminDashboardPage() {
                           setSuccessMsg("Data warga berhasil dihapus.");
                           await loadTabData("warga", token);
                         }}
-                        className="min-h-[44px] rounded-lg border border-[#DC2626] bg-white px-3 text-sm font-semibold text-[#DC2626]"
+                        className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-sm font-semibold text-[#B91C1C]"
                       >
                         Hapus
                       </button>
@@ -565,7 +656,7 @@ export default function AdminDashboardPage() {
 
         {/* TAB 3: PETUGAS */}
         {tab === "petugas" && (
-          <section className="space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <section className="space-y-4 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             <div className="flex justify-end">
               <button
                 type="button"
@@ -578,7 +669,7 @@ export default function AdminDashboardPage() {
                     password: "",
                   })
                 }
-                className="min-h-[48px] rounded-lg bg-[#059669] px-5 py-2 text-base font-semibold text-white"
+                className="min-h-[48px] rounded-lg bg-[#2FD27A] px-5 py-2 text-base font-semibold text-[#111111]"
               >
                 Tambah Petugas
               </button>
@@ -588,16 +679,16 @@ export default function AdminDashboardPage() {
               {petugasItems.map((p) => (
                 <div
                   key={p.id}
-                  className="flex flex-col gap-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-3 rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-4 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div>
                     <div className="flex items-center gap-2">
-                      <p className="text-lg font-bold text-[#0F172A]">{p.nama}</p>
+                      <p className="text-lg font-bold text-[#111111]">{p.nama}</p>
                       <span
                         className={`rounded px-2 py-0.5 text-xs font-bold uppercase ${
                           p.role === "admin"
-                            ? "bg-[#2563EB] text-white"
-                            : "bg-[#E2E8F0] text-[#0F172A]"
+                            ? "bg-[#4D7CFF] text-white"
+                            : "bg-[#E2E8F0] text-[#111111]"
                         }`}
                       >
                         {p.role}
@@ -605,9 +696,9 @@ export default function AdminDashboardPage() {
                     </div>
                     <p className="font-mono text-sm text-[#475569]">@{p.username}</p>
                     <p className="mt-1 text-sm text-[#475569]">
-                      Didaftarkan: <span className="font-semibold text-[#0F172A]">{p.total_didaftarkan ?? 0}</span>
+                      Didaftarkan: <span className="font-semibold text-[#111111]">{p.total_didaftarkan ?? 0}</span>
                       {" · "}
-                      Discan: <span className="font-semibold text-[#0F172A]">{p.total_discan ?? 0}</span>
+                      Discan: <span className="font-semibold text-[#111111]">{p.total_discan ?? 0}</span>
                     </p>
                   </div>
                   <div className="flex gap-2">
@@ -623,7 +714,7 @@ export default function AdminDashboardPage() {
                           password: "",
                         })
                       }
-                      className="min-h-[44px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0F172A]"
+                      className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-sm font-semibold text-[#111111]"
                     >
                       Edit / Reset Password
                     </button>
@@ -640,7 +731,7 @@ export default function AdminDashboardPage() {
                             setErrorMsg(err instanceof Error ? err.message : "Gagal hapus akun.");
                           }
                         }}
-                        className="min-h-[44px] rounded-lg border border-[#DC2626] bg-white px-4 text-sm font-semibold text-[#DC2626]"
+                        className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-sm font-semibold text-[#B91C1C]"
                       >
                         Hapus
                       </button>
@@ -654,7 +745,7 @@ export default function AdminDashboardPage() {
 
         {/* TAB 4: DAFTAR BAN */}
         {tab === "bans" && (
-          <section className="space-y-3 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <section className="space-y-3 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             {banItems.length === 0 ? (
               <p className="py-6 text-center text-base text-[#475569]">
                 Tidak ada warga yang sedang di-ban.
@@ -683,7 +774,7 @@ export default function AdminDashboardPage() {
                       setSuccessMsg("Status ban berhasil dicabut.");
                       await loadTabData("bans", token);
                     }}
-                    className="min-h-[48px] shrink-0 rounded-lg bg-white px-4 text-base font-semibold text-[#0F172A] border border-[#CBD5E1]"
+                    className="min-h-[48px] shrink-0 rounded-lg bg-white px-4 text-base font-semibold text-[#111111] border border-[#111111]"
                   >
                     Cabut Ban (Unban)
                   </button>
@@ -695,12 +786,12 @@ export default function AdminDashboardPage() {
 
         {/* TAB 5: LOG KUNJUNGAN */}
         {tab === "logs" && (
-          <section className="space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <section className="space-y-4 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             <div className="flex flex-col gap-3 sm:flex-row">
               <select
                 value={logStatus}
                 onChange={(e) => setLogStatus(e.target.value)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base text-[#0F172A]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-base text-[#111111]"
               >
                 <option value="">Semua Status</option>
                 <option value="diterima">Diizinkan Masuk</option>
@@ -710,7 +801,7 @@ export default function AdminDashboardPage() {
                 type="date"
                 value={logDate}
                 onChange={(e) => setLogDate(e.target.value)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base text-[#0F172A]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-base text-[#111111]"
               />
             </div>
 
@@ -723,10 +814,10 @@ export default function AdminDashboardPage() {
                 logItems.map((l) => (
                   <div
                     key={l.id}
-                    className="flex flex-col gap-2 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-2 rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-4 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div>
-                      <p className="text-base font-bold text-[#0F172A]">
+                      <p className="text-base font-bold text-[#111111]">
                         {l.warga_nama}{" "}
                         <span className="font-mono text-sm font-normal text-[#475569]">
                           ({l.warga_nik})
@@ -736,7 +827,7 @@ export default function AdminDashboardPage() {
                         {formatTanggalIndo(l.waktu_masuk)} — Petugas: {l.petugas_nama || "-"}
                       </p>
                       {l.catatan && (
-                        <p className="text-sm text-[#0F172A]">Catatan: {l.catatan}</p>
+                        <p className="text-sm text-[#111111]">Catatan: {l.catatan}</p>
                       )}
                     </div>
                     <div className="flex items-center gap-2">
@@ -757,7 +848,7 @@ export default function AdminDashboardPage() {
                           setSuccessMsg("Log kunjungan berhasil dihapus.");
                           await loadTabData("logs", token);
                         }}
-                        className="min-h-[40px] rounded-lg border border-[#DC2626] bg-white px-3 text-sm font-semibold text-[#DC2626]"
+                        className="min-h-[40px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-sm font-semibold text-[#B91C1C]"
                       >
                         Hapus
                       </button>
@@ -772,9 +863,9 @@ export default function AdminDashboardPage() {
         {tab === "undian" && (
           <section className="space-y-6">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div className="rounded-xl border border-[#CBD5E1] bg-white p-5">
+              <div className="rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5">
                 <p className="text-sm font-medium text-[#475569]">Total Peserta Undian</p>
-                <p className="mt-1 font-mono text-3xl font-bold text-[#0F172A]">
+                <p className="mt-1 font-mono text-3xl font-bold text-[#111111]">
                   {undianData?.total_peserta ?? 0}
                 </p>
               </div>
@@ -792,8 +883,8 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
-              <h2 className="text-xl font-semibold text-[#0F172A]">Panel Kocok Undian</h2>
+            <div className="rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
+              <h2 className="text-xl font-semibold text-[#111111]">Panel Kocok Undian</h2>
               <p className="mt-1 text-sm text-[#475569]">
                 Pemenang dipilih acak dari peserta dengan nomor undian yang tidak sedang di-ban dan belum pernah menang.
               </p>
@@ -805,13 +896,13 @@ export default function AdminDashboardPage() {
                   onChange={(e) => setHadiahInput(e.target.value)}
                   disabled={drawing}
                   placeholder="Nama Hadiah (opsional, contoh: Sepeda Gunung / Paket Sembako)"
-                  className="min-h-[48px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none disabled:bg-[#F1F5F9]"
+                  className="min-h-[48px] flex-1 rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none disabled:bg-[#F1F5F9]"
                 />
                 <button
                   type="button"
                   disabled={drawing || (undianData?.sisa_peserta ?? 0) === 0}
                   onClick={() => void handleDrawUndian()}
-                  className="min-h-[48px] rounded-lg bg-[#059669] px-6 py-2.5 text-base font-semibold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+                  className="min-h-[48px] rounded-lg bg-[#2FD27A] px-6 py-2.5 text-base font-semibold text-[#111111] hover:opacity-90 disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B]"
                 >
                   {drawing ? "Mengocok..." : "Kocok Pemenang"}
                 </button>
@@ -821,14 +912,14 @@ export default function AdminDashboardPage() {
                 <div
                   className={`mt-5 rounded-xl border-2 p-6 text-center ${
                     lastWinner && !drawing
-                      ? "border-[#059669] bg-[#ECFDF5]"
-                      : "border-[#2563EB] bg-[#EFF6FF]"
+                      ? "border-[#111111] bg-[#ECFDF5]"
+                      : "border-[#111111] bg-[#EFF6FF]"
                   }`}
                 >
                   <p className="text-sm font-semibold uppercase tracking-wide text-[#475569]">
                     {drawing ? "Sedang Mengocok Nomor..." : "Pemenang Resmi Undian"}
                   </p>
-                  <p className="mt-2 font-mono text-4xl font-bold text-[#0F172A] sm:text-5xl">
+                  <p className="mt-2 font-mono text-4xl font-bold text-[#111111] sm:text-5xl">
                     {lastWinner && !drawing
                       ? lastWinner.nomor_undian
                       : drawPreview?.nomor_undian ?? "-"}
@@ -845,14 +936,14 @@ export default function AdminDashboardPage() {
               )}
             </div>
 
-            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+            <div className="rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <h2 className="text-xl font-semibold text-[#0F172A]">Riwayat Pemenang</h2>
+                <h2 className="text-xl font-semibold text-[#111111]">Riwayat Pemenang</h2>
                 {(undianData?.pemenang.length ?? 0) > 0 && (
                   <button
                     type="button"
                     onClick={() => void handleResetUndian()}
-                    className="min-h-[44px] rounded-lg border-2 border-[#DC2626] bg-white px-4 py-2 text-sm font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
+                    className="min-h-[44px] rounded-lg border-2 border-[#111111] bg-white px-4 py-2 text-sm font-semibold text-[#B91C1C] hover:bg-[#FEF2F2]"
                   >
                     Reset Semua Pemenang
                   </button>
@@ -868,11 +959,11 @@ export default function AdminDashboardPage() {
                   {undianData?.pemenang.map((w) => (
                     <div
                       key={w.id}
-                      className="flex flex-col gap-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 sm:flex-row sm:items-center sm:justify-between"
+                      className="flex flex-col gap-3 rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-4 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div>
-                        <p className="text-base font-bold text-[#0F172A]">
-                          <span className="mr-2 rounded bg-[#059669] px-2 py-0.5 font-mono text-sm text-white">
+                        <p className="text-base font-bold text-[#111111]">
+                          <span className="mr-2 rounded bg-[#2FD27A] px-2 py-0.5 font-mono text-sm text-[#111111]">
                             {w.nomor_undian}
                           </span>
                           {w.nama}
@@ -888,7 +979,7 @@ export default function AdminDashboardPage() {
                       <button
                         type="button"
                         onClick={() => void handleDeleteWinner(w.id)}
-                        className="min-h-[40px] w-fit rounded-lg border border-[#FCA5A5] bg-white px-3 py-1.5 text-sm font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
+                        className="min-h-[40px] w-fit rounded-lg border border-[#FCA5A5] bg-white px-3 py-1.5 text-sm font-semibold text-[#B91C1C] hover:bg-[#FEF2F2]"
                       >
                         Hapus
                       </button>
@@ -898,15 +989,15 @@ export default function AdminDashboardPage() {
               )}
             </div>
 
-            <div className="space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+            <div className="space-y-4 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <h2 className="text-xl font-semibold text-[#0F172A]">Daftar Peserta Undian</h2>
+                <h2 className="text-xl font-semibold text-[#111111]">Daftar Peserta Undian</h2>
                 <input
                   type="text"
                   value={undianSearch}
                   onChange={(e) => setUndianSearch(e.target.value)}
                   placeholder="Cari nama, NIK, atau nomor undian..."
-                  className="min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:max-w-sm"
+                  className="min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none sm:max-w-sm"
                 />
               </div>
 
@@ -930,7 +1021,7 @@ export default function AdminDashboardPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[640px] border-collapse text-left text-base">
                       <thead>
-                        <tr className="border-b border-[#CBD5E1] bg-[#F8FAFC] text-sm font-semibold text-[#475569]">
+                        <tr className="border-b border-[#111111] bg-[#FFF6E0] text-sm font-semibold text-[#475569]">
                           <th className="px-3 py-3">No. Undian</th>
                           <th className="px-3 py-3">Nama</th>
                           <th className="px-3 py-3">NIK</th>
@@ -938,13 +1029,13 @@ export default function AdminDashboardPage() {
                           <th className="px-3 py-3">Status</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#E2E8F0]">
+                      <tbody className="divide-y divide-[#111111]/30">
                         {filtered.map((p) => (
-                          <tr key={p.kunjungan_id} className="hover:bg-[#F8FAFC]">
-                            <td className="px-3 py-3 font-mono font-bold text-[#1D4ED8]">
+                          <tr key={p.kunjungan_id} className="hover:bg-[#FFF6E0]">
+                            <td className="px-3 py-3 font-mono font-bold text-[#111111]">
                               {p.nomor_undian}
                             </td>
-                            <td className="px-3 py-3 font-medium text-[#0F172A]">{p.nama}</td>
+                            <td className="px-3 py-3 font-medium text-[#111111]">{p.nama}</td>
                             <td className="px-3 py-3 font-mono text-sm text-[#475569]">{p.nik}</td>
                             <td className="px-3 py-3 text-sm text-[#475569]">
                               {formatTanggalIndo(p.waktu_masuk)}
@@ -974,11 +1065,94 @@ export default function AdminDashboardPage() {
             </div>
           </section>
         )}
+        {/* TAB: GOLDEN TICKET (MANUAL CHECKLIST) */}
+        {tab === "golden" && (
+          <section className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="nb-card bg-[#FFC700] p-5">
+                <p className="text-sm font-bold text-[#111111]">Total Penerima Golden Ticket</p>
+                <p className="mt-1 font-mono text-3xl font-extrabold text-[#111111]">
+                  {goldenData?.total_golden ?? 0}
+                </p>
+              </div>
+              <div className="nb-card bg-white p-5">
+                <p className="text-sm font-bold text-[#475569]">Dewasa (KTP)</p>
+                <p className="mt-1 font-mono text-3xl font-extrabold text-[#111111]">
+                  {goldenData?.total_dewasa ?? 0}
+                </p>
+              </div>
+              <div className="nb-card bg-[#4D7CFF] p-5 text-white">
+                <p className="text-sm font-bold">Anak</p>
+                <p className="mt-1 font-mono text-3xl font-extrabold">
+                  {goldenData?.total_anak ?? 0}
+                </p>
+              </div>
+            </div>
+
+            <div className="nb-card bg-white p-5 sm:p-6">
+              <h2 className="font-display text-xl font-extrabold text-[#111111]">
+                Daftar Penerima Golden Ticket
+              </h2>
+              <p className="mt-1 text-sm font-medium text-[#475569]">
+                Centang atau cabut status Golden Ticket melalui tab Warga atau tombol di bawah.
+              </p>
+
+              {(goldenData?.items.length ?? 0) === 0 ? (
+                <p className="py-6 text-center text-base font-medium text-[#475569]">
+                  Belum ada warga yang ditandai sebagai penerima Golden Ticket.
+                </p>
+              ) : (
+                <div className="mt-4 space-y-2">
+                  {goldenData?.items.map((g) => (
+                    <div
+                      key={g.id}
+                      className="flex flex-col gap-3 rounded-[10px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <p className="font-bold text-[#111111]">
+                          {g.nama}{" "}
+                          <span className="ml-1 rounded border border-[#111111] bg-white px-2 py-0.5 text-xs font-extrabold uppercase text-[#111111]">
+                            {g.kind === "anak" ? `Anak${g.age_years ? ` (${g.age_years} th)` : ""}` : "Dewasa"}
+                          </span>
+                        </p>
+                        <p className="mt-0.5 font-mono text-xs text-[#475569]">
+                          {g.nik || g.qr_token || "-"}
+                          {g.golden_ticket_by ? ` · Ditandai @${g.golden_ticket_by}` : ""}
+                          {g.golden_ticket_at ? ` · ${formatTanggalIndo(g.golden_ticket_at)}` : ""}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!token) return;
+                          try {
+                            await adminSetGoldenTicket(token, g.id, false);
+                            setSuccessMsg(`Golden Ticket dicabut dari ${g.nama}.`);
+                            await loadTabData("golden", token);
+                          } catch (err) {
+                            setErrorMsg(
+                              err instanceof Error
+                                ? err.message
+                                : "Gagal mencabut Golden Ticket."
+                            );
+                          }
+                        }}
+                        className="nb-btn min-h-[40px] w-fit bg-[#FF4D4D] px-4 text-sm font-extrabold text-white"
+                      >
+                        Cabut & Simpan
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
         {/* TAB 6: AUDIT LOG (APPEND-ONLY) */}
         {tab === "audit" && (
-          <section className="space-y-3 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <section className="space-y-3 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             <div>
-              <h2 className="text-xl font-semibold text-[#0F172A]">Audit Log Aksi Sensitif</h2>
+              <h2 className="text-xl font-semibold text-[#111111]">Audit Log Aksi Sensitif</h2>
               <p className="mt-1 text-sm text-[#475569]">
                 Log bersifat permanen (read-only) dan tidak dapat dihapus oleh siapa pun.
               </p>
@@ -992,17 +1166,17 @@ export default function AdminDashboardPage() {
                 {auditItems.map((a) => (
                   <div
                     key={a.id}
-                    className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4"
+                    className="rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="rounded bg-[#0F172A] px-2.5 py-0.5 font-mono text-xs font-bold text-white">
+                      <span className="rounded bg-[#111111] px-2.5 py-0.5 font-mono text-xs font-bold text-white">
                         {a.action}
                       </span>
                       <span className="text-xs text-[#64748B]">
                         {formatTanggalIndo(a.created_at)}
                       </span>
                     </div>
-                    <p className="mt-1.5 text-sm text-[#0F172A]">
+                    <p className="mt-1.5 text-sm text-[#111111]">
                       Pelaku: <span className="font-mono font-semibold">@{a.actor_username}</span>
                       {" · "}
                       Target: <span className="font-mono">{a.target_type}:{a.target_id.slice(0, 8)}</span>
@@ -1018,38 +1192,38 @@ export default function AdminDashboardPage() {
 
       {/* Modal Tambah / Edit Petugas */}
       {petugasModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/60 p-4">
           <form
             onSubmit={submitPetugasModal}
-            className="w-full max-w-md space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-6"
+            className="w-full max-w-md space-y-4 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-6"
           >
-            <h2 className="text-xl font-bold text-[#0F172A]">
+            <h2 className="text-xl font-bold text-[#111111]">
               {petugasModal.mode === "create" ? "Tambah Petugas" : "Edit Akun Petugas"}
             </h2>
             {petugasModal.mode === "create" && (
               <div>
-                <label className="block text-sm font-medium text-[#0F172A]">Username</label>
+                <label className="block text-sm font-medium text-[#111111]">Username</label>
                 <input
                   required
                   value={petugasModal.username}
                   onChange={(e) =>
                     setPetugasModal({ ...petugasModal, username: e.target.value })
                   }
-                  className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A] placeholder-[#64748B]"
+                  className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111] placeholder-[#64748B]"
                 />
               </div>
             )}
             <div>
-              <label className="block text-sm font-medium text-[#0F172A]">Nama</label>
+              <label className="block text-sm font-medium text-[#111111]">Nama</label>
               <input
                 required
                 value={petugasModal.nama}
                 onChange={(e) => setPetugasModal({ ...petugasModal, nama: e.target.value })}
-                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A] placeholder-[#64748B]"
+                className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111] placeholder-[#64748B]"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-[#0F172A]">Role</label>
+              <label className="block text-sm font-medium text-[#111111]">Role</label>
               <select
                 value={petugasModal.role}
                 onChange={(e) =>
@@ -1058,14 +1232,14 @@ export default function AdminDashboardPage() {
                     role: e.target.value as "petugas" | "admin",
                   })
                 }
-                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A]"
+                className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111]"
               >
                 <option value="petugas">petugas</option>
                 <option value="admin">admin</option>
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-[#0F172A]">
+              <label className="block text-sm font-medium text-[#111111]">
                 Password {petugasModal.mode === "edit" && "(kosongkan jika tidak diubah)"}
               </label>
               <input
@@ -1075,20 +1249,20 @@ export default function AdminDashboardPage() {
                 onChange={(e) =>
                   setPetugasModal({ ...petugasModal, password: e.target.value })
                 }
-                className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A] placeholder-[#64748B]"
+                className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111] placeholder-[#64748B]"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setPetugasModal(null)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-base font-medium text-[#111111] hover:bg-[#F1F5F9]"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="min-h-[48px] rounded-lg bg-[#2563EB] px-5 text-base font-semibold text-white"
+                className="min-h-[48px] rounded-lg bg-[#4D7CFF] px-5 text-base font-semibold text-white"
               >
                 Simpan
               </button>
@@ -1099,12 +1273,12 @@ export default function AdminDashboardPage() {
 
       {/* Modal Edit Warga */}
       {wargaEditModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/60 p-4">
           <form
             onSubmit={submitWargaEdit}
-            className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-xl border border-[#CBD5E1] bg-white p-6"
+            className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-6"
           >
-            <h2 className="text-xl font-bold text-[#0F172A]">Edit Biodata Warga</h2>
+            <h2 className="text-xl font-bold text-[#111111]">Edit Biodata Warga</h2>
             {(
               [
                 ["nik", "NIK (16 digit)"],
@@ -1117,28 +1291,42 @@ export default function AdminDashboardPage() {
               ] as const
             ).map(([field, label]) => (
               <div key={field}>
-                <label className="block text-sm font-medium text-[#0F172A]">{label}</label>
+                <label className="block text-sm font-medium text-[#111111]">{label}</label>
                 <input
                   required={field === "nik" || field === "nama"}
                   value={wargaEditModal[field]}
                   onChange={(e) =>
                     setWargaEditModal({ ...wargaEditModal, [field]: e.target.value })
                   }
-                  className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A]"
+                  className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111]"
                 />
               </div>
             ))}
+            <label className="flex cursor-pointer items-center gap-3 rounded-lg border-2 border-[#111111] bg-[#FFC700] px-4 py-3 text-base font-bold text-[#111111]">
+              <input
+                type="checkbox"
+                checked={wargaEditModal.golden_ticket}
+                onChange={(e) =>
+                  setWargaEditModal({
+                    ...wargaEditModal,
+                    golden_ticket: e.target.checked,
+                  })
+                }
+                className="h-5 w-5 accent-[#111111]"
+              />
+              <span>Golden Ticket</span>
+            </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setWargaEditModal(null)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-base font-medium text-[#111111] hover:bg-[#F1F5F9]"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="min-h-[48px] rounded-lg bg-[#2563EB] px-5 text-base font-semibold text-white"
+                className="min-h-[48px] rounded-lg bg-[#4D7CFF] px-5 text-base font-semibold text-white"
               >
                 Simpan
               </button>
@@ -1149,36 +1337,36 @@ export default function AdminDashboardPage() {
 
       {/* Modal Ban Warga */}
       {banModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/60 p-4">
           <form
             onSubmit={submitBan}
-            className="w-full max-w-md space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-6"
+            className="w-full max-w-md space-y-4 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-6"
           >
-            <h2 className="text-xl font-bold text-[#0F172A]">Ban Warga</h2>
+            <h2 className="text-xl font-bold text-[#111111]">Ban Warga</h2>
             <p className="text-base text-[#475569]">
-              Warga: <span className="font-semibold text-[#0F172A]">{banModal.nama}</span>
+              Warga: <span className="font-semibold text-[#111111]">{banModal.nama}</span>
             </p>
             <div>
-              <label className="block text-sm font-medium text-[#0F172A]">Alasan Ban</label>
+              <label className="block text-sm font-medium text-[#111111]">Alasan Ban</label>
               <textarea
                 required
                 rows={3}
                 value={banModal.reason}
                 onChange={(e) => setBanModal({ ...banModal, reason: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-base text-[#0F172A]"
+                className="mt-1 w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 py-2 text-base text-[#111111]"
               />
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setBanModal(null)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-base font-medium text-[#111111] hover:bg-[#F1F5F9]"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="min-h-[48px] rounded-lg bg-[#DC2626] px-5 text-base font-semibold text-white"
+                className="min-h-[48px] rounded-lg bg-[#FF4D4D] px-5 text-base font-semibold text-white"
               >
                 Konfirmasi Ban
               </button>
@@ -1202,7 +1390,7 @@ function StatCard({
   return (
     <div
       className={`rounded-xl border p-5 ${
-        danger ? "border-[#FCA5A5] bg-[#FEF2F2]" : "border-[#CBD5E1] bg-white"
+        danger ? "border-[#FCA5A5] bg-[#FEF2F2]" : "border-[#111111] bg-white"
       }`}
     >
       <p className={`text-sm font-medium ${danger ? "text-[#991B1B]" : "text-[#475569]"}`}>
@@ -1210,7 +1398,7 @@ function StatCard({
       </p>
       <p
         className={`mt-1 font-mono text-3xl font-bold ${
-          danger ? "text-[#DC2626]" : "text-[#0F172A]"
+          danger ? "text-[#B91C1C]" : "text-[#111111]"
         }`}
       >
         {value}

@@ -3,37 +3,42 @@ mod face;
 
 use std::{
     convert::Infallible,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
 
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
-        IntoResponse, Json,
+        IntoResponse, Json, Response,
     },
     routing::{delete, get, post, put},
     Router,
 };
 use chrono::{DateTime, Utc};
-use face::{bytes_to_embedding, cosine_similarity, embedding_to_bytes, FaceEmbedder};
+use face::{
+    bytes_to_embedding, cosine_similarity, embedding_to_bytes, thumbnail_from_data_url,
+    FaceEmbedder,
+};
 use futures::stream::Stream;
 use gerbang_core::{
     crypto::{decode_hex_key, decrypt_aes_gcm, encrypt_aes_gcm, hash_nik},
     nik::validate_nik,
     types::{JobResponse, JobStatus},
 };
-use prometheus::{Encoder, IntCounterVec, Opts, Registry, TextEncoder};
+use prometheus::{Encoder, IntCounterVec, IntGauge, Opts, Registry, TextEncoder};
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use tokio::signal;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tower_http::{
     compression::CompressionLayer,
-    cors::CorsLayer,
+    cors::{AllowOrigin, CorsLayer},
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
@@ -45,6 +50,13 @@ const MAX_FACE_DATAURL_BYTES: usize = 4 * 1024 * 1024;
 const PETUGAS_SESSION_TTL_SECS: u64 = 12 * 60 * 60;
 
 #[derive(Clone)]
+pub(crate) struct CachedEmbedding {
+    pub(crate) id: Uuid,
+    pub(crate) is_banned: bool,
+    pub(crate) embedding: Vec<f32>,
+}
+
+#[derive(Clone)]
 pub(crate) struct AppState {
     db: PgPool,
     redis: redis::Client,
@@ -54,7 +66,19 @@ pub(crate) struct AppState {
     rate_ip_per_min: i64,
     rate_nik_per_min: i64,
     face_match_threshold: f32,
+    require_head_turn: bool,
+    retention_days: i64,
+    cookie_secure: bool,
+    allow_query_token: bool,
+    allowed_origins: Arc<Vec<String>>,
+    trusted_proxy_cidrs: Arc<Vec<(IpAddr, u8)>>,
+    dummy_password_hash: String,
     face_embedder: Option<Arc<FaceEmbedder>>,
+    face_semaphore: Arc<tokio::sync::Semaphore>,
+    embedding_cache: Arc<tokio::sync::RwLock<Vec<CachedEmbedding>>>,
+    sse_connections: Arc<AtomicI64>,
+    max_sse_connections: i64,
+    sse_gauge: IntGauge,
     registry: Arc<Registry>,
     http_requests: IntCounterVec,
     tx_events: tokio::sync::broadcast::Sender<String>,
@@ -178,18 +202,133 @@ pub(crate) struct PetugasSession {
     pub(crate) role: String,
 }
 
+fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((ip_str, prefix_str)) = trimmed.split_once('/') {
+        let ip: IpAddr = ip_str.trim().parse().ok()?;
+        let prefix: u8 = prefix_str.trim().parse().ok()?;
+        let max = match ip {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if prefix <= max {
+            Some((ip, prefix))
+        } else {
+            None
+        }
+    } else {
+        let ip: IpAddr = trimmed.parse().ok()?;
+        let prefix = match ip {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        Some((ip, prefix))
+    }
+}
+
+fn ip_in_cidr(ip: IpAddr, net: IpAddr, prefix: u8) -> bool {
+    match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX << (32 - prefix);
+            (u32::from(a) & mask) == (u32::from(b) & mask)
+        }
+        (IpAddr::V6(a), IpAddr::V6(b)) => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX << (128 - prefix);
+            (u128::from(a) & mask) == (u128::from(b) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn is_trusted_proxy(ip: IpAddr, cidrs: &[(IpAddr, u8)]) -> bool {
+    cidrs.iter().any(|&(net, prefix)| ip_in_cidr(ip, net, prefix))
+}
+
+fn extract_client_ip(peer_ip: IpAddr, headers: &HeaderMap, cidrs: &[(IpAddr, u8)]) -> IpAddr {
+    if !is_trusted_proxy(peer_ip, cidrs) {
+        return peer_ip;
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        for part in xff.rsplit(',') {
+            if let Ok(candidate) = part.trim().parse::<IpAddr>() {
+                if !is_trusted_proxy(candidate, cidrs) {
+                    return candidate;
+                }
+            }
+        }
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        if let Ok(candidate) = xri.trim().parse::<IpAddr>() {
+            return candidate;
+        }
+    }
+    peer_ip
+}
+
+fn build_session_cookie(token: &str, max_age_secs: u64, secure: bool) -> String {
+    if secure {
+        format!(
+            "gw_petugas_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}; Secure"
+        )
+    } else {
+        format!("gw_petugas_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}")
+    }
+}
+
+fn login_backoff_secs(fail_count: i64) -> u64 {
+    match fail_count {
+        0..=2 => 0,
+        3 => 2,
+        4 => 5,
+        5 => 10,
+        6 => 30,
+        _ => 60,
+    }
+}
+
+async fn csrf_origin_check(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method();
+    if method != Method::GET && method != Method::HEAD && method != Method::OPTIONS {
+        if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            let norm = origin.trim().trim_end_matches('/').to_lowercase();
+            let allowed = state
+                .allowed_origins
+                .iter()
+                .any(|o| o.trim_end_matches('/').to_lowercase() == norm);
+            if !allowed {
+                return api_error(StatusCode::FORBIDDEN, "Origin tidak diizinkan").into_response();
+            }
+        }
+    }
+    next.run(req).await
+}
+
 pub(crate) async fn require_petugas(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, PetugasSession), (StatusCode, Json<ErrorBody>)> {
-    let auth = headers
+    let auth_bearer = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let token = auth
-        .strip_prefix("Bearer ")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let token = auth_bearer
+        .or_else(|| extract_token_from_cookie(headers))
         .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Silakan login petugas terlebih dahulu"))?;
 
     let mut conn = state
@@ -204,7 +343,7 @@ pub(crate) async fn require_petugas(
     let raw = raw.ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Sesi habis, silakan login ulang"))?;
     let session: PetugasSession = serde_json::from_str(&raw)
         .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Sesi tidak valid"))?;
-    Ok((token.to_string(), session))
+    Ok((token, session))
 }
 
 pub(crate) async fn require_admin(
@@ -224,6 +363,7 @@ pub(crate) async fn require_admin(
 async fn create_ocr_job(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     state
@@ -231,7 +371,8 @@ async fn create_ocr_job(
         .with_label_values(&["POST", "/api/v1/ocr/jobs"])
         .inc();
 
-    let rl_key = format!("rl:ip:{}", addr.ip());
+    let client_ip = extract_client_ip(addr.ip(), &headers, &state.trusted_proxy_cidrs);
+    let rl_key = format!("rl:ip:{}", client_ip);
     check_rate_limit(&state, &rl_key, state.rate_ip_per_min).await?;
 
     let mut image_bytes: Option<Vec<u8>> = None;
@@ -428,6 +569,7 @@ async fn insert_resident_inner(
     validate_nik(nik).map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))?;
 
     let mut face_enc: Option<Vec<u8>> = None;
+    let mut face_thumb_enc: Option<Vec<u8>> = None;
     let mut face_embedding: Option<Vec<u8>> = None;
     let mut ktp_enc: Option<Vec<u8>> = None;
 
@@ -466,14 +608,35 @@ async fn insert_resident_inner(
                 })?,
             );
             if let Some(embedder) = &state.face_embedder {
-                match embedder.embed_from_data_url(trimmed) {
-                    Ok(vec) => {
+                let _permit = state
+                    .face_semaphore
+                    .acquire()
+                    .await
+                    .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
+                let emb_arc = Arc::clone(embedder);
+                let data_owned = trimmed.to_string();
+                let res = tokio::task::spawn_blocking(move || {
+                    emb_arc.validate_and_embed_data_url(&data_owned, true)
+                })
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses wajah"))?;
+                match res {
+                    Ok((vec, thumb_opt)) => {
                         face_embedding = Some(embedding_to_bytes(&vec));
+                        if let Some(thumb) = thumb_opt {
+                            face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+                        }
                     }
                     Err(err) => {
-                        warn!("Gagal mengekstrak face embedding: {}", err);
+                        return Err(api_error_coded(
+                            StatusCode::BAD_REQUEST,
+                            "FACE_VALIDATION_FAILED",
+                            err.to_string(),
+                        ));
                     }
                 }
+            } else if let Some(thumb) = thumbnail_from_data_url(trimmed) {
+                face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
             }
         }
     }
@@ -499,9 +662,9 @@ async fn insert_resident_inner(
     })?;
 
     for b in banned_rows {
-        let b_nik_hash: Vec<u8> = b.get("nik_hash");
+        let b_nik_hash: Option<Vec<u8>> = b.get("nik_hash");
         let b_emb_bytes: Option<Vec<u8>> = b.get("face_embedding");
-        let nik_hit = b_nik_hash == nik_hash;
+        let nik_hit = b_nik_hash.as_deref() == Some(nik_hash.as_slice());
         let sim_opt: Option<f32> = match (&new_emb_vec, &b_emb_bytes) {
             (Some(ce), Some(bb)) => Some(cosine_similarity(ce, &bytes_to_embedding(bb))),
             _ => None,
@@ -567,10 +730,10 @@ async fn insert_resident_inner(
     let id = Uuid::new_v4();
     let qr_token = format!("GW-{}", Uuid::new_v4().simple());
 
-    // Never block banned NIK or face during registration — ban check runs at scan time.
+    // Check ban match before saving (enforced above).
     sqlx::query(
-        "INSERT INTO residents (id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        "INSERT INTO residents (id, kind, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at) \
+         VALUES ($1, 'dewasa', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )
     .bind(id)
     .bind(&qr_token)
@@ -579,6 +742,7 @@ async fn insert_resident_inner(
     .bind(&nama_enc)
     .bind(&payload_enc)
     .bind(&face_enc)
+    .bind(&face_thumb_enc)
     .bind(&face_embedding)
     .bind(&ktp_enc)
     .bind(body.edited_after_ocr)
@@ -593,6 +757,15 @@ async fn insert_resident_inner(
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal simpan data")
     })?;
 
+    if let Some(emb) = new_emb_vec {
+        let mut cache = state.embedding_cache.write().await;
+        cache.push(CachedEmbedding {
+            id,
+            is_banned: false,
+            embedding: emb,
+        });
+    }
+
     emit_event(state, "warga_registered");
 
     Ok((
@@ -604,6 +777,234 @@ async fn insert_resident_inner(
             "nik_masked": mask_nik(nik),
         })),
     ))
+}
+
+async fn public_config(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "require_head_turn": state.require_head_turn,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AnakReq {
+    nama: String,
+    usia: i16,
+    consent_guardian: bool,
+    #[serde(default)]
+    guardian_name: Option<String>,
+    face_base64: String,
+}
+
+async fn insert_anak_inner(
+    state: &AppState,
+    body: AnakReq,
+    registered_by: Option<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    if !body.consent_guardian {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Persetujuan orang tua/wali wajib dicentang",
+        ));
+    }
+    let nama = body.nama.trim();
+    if nama.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Nama anak wajib diisi"));
+    }
+    if !(1..=17).contains(&body.usia) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Usia anak harus antara 1 sampai 17 tahun",
+        ));
+    }
+
+    let trimmed_face = body.face_base64.trim();
+    if trimmed_face.is_empty() || !trimmed_face.starts_with("data:image/") {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Selfie anak wajib diambil langsung dari kamera",
+        ));
+    }
+    if trimmed_face.len() > MAX_FACE_DATAURL_BYTES {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Ukuran foto wajah terlalu besar",
+        ));
+    }
+
+    let face_enc = encrypt_aes_gcm(trimmed_face.as_bytes(), &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi foto wajah"))?;
+
+    let mut face_embedding_bytes: Option<Vec<u8>> = None;
+    let mut new_emb_vec: Option<Vec<f32>> = None;
+    let mut face_thumb_enc: Option<Vec<u8>> = None;
+
+    if let Some(embedder) = &state.face_embedder {
+        let _permit = state
+            .face_semaphore
+            .acquire()
+            .await
+            .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
+        let emb_arc = Arc::clone(embedder);
+        let data_owned = trimmed_face.to_string();
+        let res = tokio::task::spawn_blocking(move || {
+            emb_arc.validate_and_embed_data_url(&data_owned, true)
+        })
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses wajah"))?;
+        match res {
+            Ok((vec, thumb_opt)) => {
+                face_embedding_bytes = Some(embedding_to_bytes(&vec));
+                new_emb_vec = Some(vec);
+                if let Some(thumb) = thumb_opt {
+                    face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+                }
+            }
+            Err(err) => {
+                return Err(api_error_coded(
+                    StatusCode::BAD_REQUEST,
+                    "FACE_VALIDATION_FAILED",
+                    err.to_string(),
+                ));
+            }
+        }
+    } else if let Some(thumb) = thumbnail_from_data_url(trimmed_face) {
+        face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
+    }
+
+    // Check banned & duplicate residents against in-memory embedding cache (never logs embeddings)
+    if let Some(ce) = &new_emb_vec {
+        let hit: Option<(bool, f32, Uuid)> = {
+            let cache = state.embedding_cache.read().await;
+            let mut found = None;
+            for entry in cache.iter() {
+                let sim = cosine_similarity(ce, &entry.embedding);
+                if sim >= state.face_match_threshold {
+                    found = Some((entry.is_banned, sim, entry.id));
+                    if entry.is_banned {
+                        break;
+                    }
+                }
+            }
+            found
+        };
+
+        if let Some((is_banned, sim, matched_id)) = hit {
+            if is_banned {
+                let ban_row = sqlx::query("SELECT ban_reason, banned_at FROM residents WHERE id = $1")
+                    .bind(matched_id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten();
+                let reason: Option<String> = ban_row.as_ref().and_then(|r| r.get("ban_reason"));
+                let banned_at: Option<DateTime<Utc>> = ban_row.as_ref().and_then(|r| r.get("banned_at"));
+                let msg = format!(
+                    "Pendaftaran ditolak karena wajah terdaftar dalam daftar ban. Alasan: {}",
+                    reason.as_deref().unwrap_or("-")
+                );
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(ErrorBody {
+                        detail: msg.clone(),
+                        code: Some("WARGA_BANNED".to_string()),
+                        message: Some(msg),
+                        matched_by: Some("face".to_string()),
+                        similarity: Some(sim),
+                        ban_reason: reason,
+                        banned_at,
+                    }),
+                ));
+            }
+            return Err(api_error_coded(
+                StatusCode::CONFLICT,
+                "FACE_ALREADY_REGISTERED",
+                "Anak/wajah ini sudah terdaftar, silakan tanyakan ke petugas.",
+            ));
+        }
+    }
+
+    let nama_enc = encrypt_aes_gcm(nama.as_bytes(), &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi nama"))?;
+    let guardian_name_enc = body
+        .guardian_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| encrypt_aes_gcm(s.as_bytes(), &state.enc_key).ok());
+    let payload_bytes = serde_json::to_vec(&serde_json::json!({
+        "usia": body.usia,
+        "kind": "anak",
+    }))
+    .unwrap_or_else(|_| b"{}".to_vec());
+    let payload_enc = encrypt_aes_gcm(&payload_bytes, &state.enc_key)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi data"))?;
+
+    let id = Uuid::new_v4();
+    let qr_token = format!("GW-{}", Uuid::new_v4().simple());
+    let now = Utc::now();
+
+    sqlx::query(
+        "INSERT INTO residents \
+         (id, kind, qr_token, nik_hash, nik_enc, nama_enc, age_years, guardian_name_enc, consent_guardian_at, \
+          payload_enc, face_enc, face_thumb_enc, face_embedding, registered_by, consent_at) \
+         VALUES ($1, 'anak', $2, NULL, NULL, $3, $4, $5, $6, $7, $8, $9, $10, $11, $6)",
+    )
+    .bind(id)
+    .bind(&qr_token)
+    .bind(&nama_enc)
+    .bind(body.usia)
+    .bind(&guardian_name_enc)
+    .bind(now)
+    .bind(&payload_enc)
+    .bind(&face_enc)
+    .bind(&face_thumb_enc)
+    .bind(&face_embedding_bytes)
+    .bind(registered_by)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        error!("anak insert db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan pendaftaran anak")
+    })?;
+
+    if let Some(emb) = new_emb_vec {
+        let mut cache = state.embedding_cache.write().await;
+        cache.push(CachedEmbedding {
+            id,
+            is_banned: false,
+            embedding: emb,
+        });
+    }
+
+    emit_event(state, "warga_registered");
+
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id": id,
+            "qr_token": qr_token,
+            "nama": nama,
+            "kind": "anak",
+            "age_years": body.usia,
+            "nik_masked": "-",
+        })),
+    ))
+}
+
+async fn create_anak(
+    State(state): State<AppState>,
+    Json(body): Json<AnakReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    insert_anak_inner(&state, body, None).await
+}
+
+async fn petugas_daftar_anak_langsung(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AnakReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_petugas(&state, &headers).await?;
+    insert_anak_inner(&state, body, Some(session.id)).await
 }
 
 async fn create_resident(
@@ -655,10 +1056,13 @@ struct PetugasLoginReq {
 async fn petugas_login(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<PetugasLoginReq>,
-) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    let rl_key = format!("rl:petugas_login:{}", addr.ip());
-    check_rate_limit(&state, &rl_key, 20).await?;
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let client_ip = extract_client_ip(addr.ip(), &headers, &state.trusted_proxy_cidrs);
+    // Loose per-IP limit (safe for NAT/Wi-Fi venue)
+    let rl_ip_key = format!("rl:petugas_login_ip:{client_ip}");
+    check_rate_limit(&state, &rl_ip_key, 200).await?;
 
     let username = body.username.trim().to_lowercase();
     if username.is_empty() || body.password.is_empty() {
@@ -666,6 +1070,28 @@ async fn petugas_login(
             StatusCode::BAD_REQUEST,
             "Username dan password wajib diisi",
         ));
+    }
+
+    let mut conn = state
+        .redis
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Redis tidak tersedia"))?;
+
+    // Progressive backoff per (username, ip) without hard-locking the account
+    let fail_key = format!("rl:login_fail:{username}:{client_ip}");
+    let cd_key = format!("rl:login_cd:{username}:{client_ip}");
+    let cd_ttl: i64 = conn.ttl(&cd_key).await.unwrap_or(-2);
+    if cd_ttl > 0 {
+        let mut resp = api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Terlalu banyak percobaan login gagal. Coba lagi dalam {cd_ttl} detik."),
+        )
+        .into_response();
+        if let Ok(hv) = HeaderValue::from_str(&cd_ttl.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, hv);
+        }
+        return Ok(resp);
     }
 
     let row = sqlx::query("SELECT id, username, password_hash, nama, role FROM petugas WHERE username = $1")
@@ -677,20 +1103,38 @@ async fn petugas_login(
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa akun")
         })?;
 
-    let row = row.ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Username atau password salah"))?;
-    let stored_hash: String = row.get("password_hash");
+    // Always run hash computation even if user does not exist (timing equalization)
     let computed_hash = to_hex(
         &hash_nik(&body.password, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal verifikasi password"))?,
     );
 
-    if stored_hash != computed_hash {
+    let (stored_hash, row_opt) = match row {
+        Some(r) => {
+            let h: String = r.get("password_hash");
+            (h, Some(r))
+        }
+        None => (state.dummy_password_hash.clone(), None),
+    };
+
+    let matched = row_opt.is_some() && stored_hash == computed_hash;
+    if !matched {
+        let fails: i64 = conn.incr(&fail_key, 1).await.unwrap_or(1);
+        let _: Result<bool, _> = conn.expire(&fail_key, 900).await;
+        let delay = login_backoff_secs(fails);
+        if delay > 0 {
+            let _: Result<(), _> = conn.set_ex(&cd_key, "1", delay).await;
+        }
         return Err(api_error(
             StatusCode::UNAUTHORIZED,
             "Username atau password salah",
         ));
     }
 
+    let _: Result<usize, _> = conn.del(&fail_key).await;
+    let _: Result<usize, _> = conn.del(&cd_key).await;
+
+    let row = row_opt.unwrap();
     let session = PetugasSession {
         id: row.get("id"),
         username: row.get("username"),
@@ -701,11 +1145,6 @@ async fn petugas_login(
     let sess_json = serde_json::to_string(&session)
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal membuat sesi"))?;
 
-    let mut conn = state
-        .redis
-        .get_multiplexed_async_connection()
-        .await
-        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Redis tidak tersedia"))?;
     let _: () = conn
         .set_ex(
             format!("petugas:sess:{token}"),
@@ -715,22 +1154,32 @@ async fn petugas_login(
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan sesi"))?;
 
-    Ok(Json(serde_json::json!({
-        "token": token,
+    let cookie = build_session_cookie(&token, PETUGAS_SESSION_TTL_SECS, state.cookie_secure);
+    let mut resp = Json(serde_json::json!({
         "petugas": session,
-    })))
+    }))
+    .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    Ok(resp)
 }
 
 async fn petugas_logout(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     if let Ok((token, _)) = require_petugas(&state, &headers).await {
         if let Ok(mut conn) = state.redis.get_multiplexed_async_connection().await {
             let _: Result<usize, _> = conn.del(format!("petugas:sess:{token}")).await;
         }
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let clear_cookie = build_session_cookie("", 0, state.cookie_secure);
+    let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+    if let Ok(hv) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    Ok(resp)
 }
 
 async fn petugas_me(
@@ -758,8 +1207,8 @@ async fn lookup_warga_inner(
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
-                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE id = $1 OR qr_token = $2",
         )
         .bind(uuid_val)
@@ -770,8 +1219,8 @@ async fn lookup_warga_inner(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         sqlx::query(
-            "SELECT id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
-                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
         )
         .bind(&nik_hash)
@@ -779,8 +1228,8 @@ async fn lookup_warga_inner(
         .await
     } else {
         sqlx::query(
-            "SELECT id, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
-                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE qr_token = $1",
         )
         .bind(key)
@@ -796,12 +1245,16 @@ async fn lookup_warga_inner(
         row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Tiket QR warga tidak ditemukan"))?;
 
     let warga_id: Uuid = row.get("id");
+    let kind: String = row.get("kind");
+    let age_years: Option<i16> = row.get("age_years");
+    let guardian_name_enc: Option<Vec<u8>> = row.get("guardian_name_enc");
     let qr_token: Option<String> = row.get("qr_token");
-    let nik_hash: Vec<u8> = row.get("nik_hash");
-    let nik_enc: Vec<u8> = row.get("nik_enc");
+    let nik_hash: Option<Vec<u8>> = row.get("nik_hash");
+    let nik_enc: Option<Vec<u8>> = row.get("nik_enc");
     let nama_enc: Vec<u8> = row.get("nama_enc");
     let payload_enc: Vec<u8> = row.get("payload_enc");
     let face_enc: Option<Vec<u8>> = row.get("face_enc");
+    let face_thumb_enc: Option<Vec<u8>> = row.get("face_thumb_enc");
     let ktp_enc: Option<Vec<u8>> = row.get("ktp_enc");
     let face_emb_bytes: Option<Vec<u8>> = row.get("face_embedding");
     let edited_after_ocr: bool = row.get("edited_after_ocr");
@@ -811,13 +1264,18 @@ async fn lookup_warga_inner(
     let is_banned: bool = row.get("is_banned");
     let ban_reason: Option<String> = row.get("ban_reason");
     let banned_at: Option<DateTime<Utc>> = row.get("banned_at");
+    let golden_ticket: bool = row.get("golden_ticket");
+    let golden_ticket_at: Option<DateTime<Utc>> = row.get("golden_ticket_at");
+    let golden_ticket_by: Option<String> = row.get("golden_ticket_by");
     let created_at: DateTime<Utc> = row.get("created_at");
 
-    let nik = String::from_utf8(
-        decrypt_aes_gcm(&nik_enc, &state.enc_key)
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal dekripsi NIK"))?,
-    )
-    .unwrap_or_default();
+    let nik: String = nik_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    let guardian_name: Option<String> = guardian_name_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
     let nama = String::from_utf8(
         decrypt_aes_gcm(&nama_enc, &state.enc_key)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal dekripsi nama"))?,
@@ -829,6 +1287,9 @@ async fn lookup_warga_inner(
         serde_json::from_slice(&payload_raw).unwrap_or_else(|_| serde_json::json!({}));
 
     let face_photo: Option<String> = face_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let thumbnail_url: Option<String> = face_thumb_enc
         .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
         .and_then(|b| String::from_utf8(b).ok());
     let ktp_photo: Option<String> = ktp_enc
@@ -854,10 +1315,11 @@ async fn lookup_warga_inner(
 
     for b in banned_rows {
         let b_id: Uuid = b.get("id");
-        let b_nik_hash: Vec<u8> = b.get("nik_hash");
+        let b_nik_hash: Option<Vec<u8>> = b.get("nik_hash");
         let b_emb_bytes: Option<Vec<u8>> = b.get("face_embedding");
 
-        let nik_hit = b_id == warga_id || b_nik_hash == nik_hash;
+        let nik_hit = b_id == warga_id
+            || (nik_hash.is_some() && b_nik_hash.is_some() && b_nik_hash == nik_hash);
         let sim_opt: Option<f32> = match (&current_emb, &b_emb_bytes) {
             (Some(ce), Some(bb)) => {
                 let be = bytes_to_embedding(bb);
@@ -879,14 +1341,14 @@ async fn lookup_warga_inner(
 
             if score_for_rank > best_sim {
                 best_sim = score_for_rank;
-                let b_nik_enc: Vec<u8> = b.get("nik_enc");
+                let b_nik_enc: Option<Vec<u8>> = b.get("nik_enc");
                 let b_nama_enc: Vec<u8> = b.get("nama_enc");
                 let b_face_enc: Option<Vec<u8>> = b.get("face_enc");
                 let b_reason: Option<String> = b.get("ban_reason");
                 let b_banned_at: Option<DateTime<Utc>> = b.get("banned_at");
 
-                let b_nik = decrypt_aes_gcm(&b_nik_enc, &state.enc_key)
-                    .ok()
+                let b_nik = b_nik_enc
+                    .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
                     .and_then(|v| String::from_utf8(v).ok())
                     .unwrap_or_default();
                 let b_nama = decrypt_aes_gcm(&b_nama_enc, &state.enc_key)
@@ -935,8 +1397,8 @@ async fn lookup_warga_inner(
         {
             let mut best_dup_sim: f32 = state.face_match_threshold - 1e-6;
             for r in active_rows {
-                let r_nik_hash: Vec<u8> = r.get("nik_hash");
-                if r_nik_hash == nik_hash {
+                let r_nik_hash: Option<Vec<u8>> = r.get("nik_hash");
+                if nik_hash.is_some() && r_nik_hash == nik_hash {
                     continue;
                 }
                 let r_emb_bytes: Vec<u8> = r.get("face_embedding");
@@ -945,11 +1407,11 @@ async fn lookup_warga_inner(
                 if sim >= state.face_match_threshold && sim > best_dup_sim {
                     best_dup_sim = sim;
                     let r_id: Uuid = r.get("id");
-                    let r_nik_enc: Vec<u8> = r.get("nik_enc");
+                    let r_nik_enc: Option<Vec<u8>> = r.get("nik_enc");
                     let r_nama_enc: Vec<u8> = r.get("nama_enc");
                     let r_face_enc: Option<Vec<u8>> = r.get("face_enc");
-                    let r_nik = decrypt_aes_gcm(&r_nik_enc, &state.enc_key)
-                        .ok()
+                    let r_nik = r_nik_enc
+                        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
                         .and_then(|v| String::from_utf8(v).ok())
                         .unwrap_or_default();
                     let r_nama = decrypt_aes_gcm(&r_nama_enc, &state.enc_key)
@@ -1011,9 +1473,17 @@ async fn lookup_warga_inner(
 
     Ok(Json(serde_json::json!({
         "id": warga_id,
+        "kind": kind,
+        "age_years": age_years,
+        "usia": age_years,
+        "guardian_name": guardian_name,
         "qr_token": qr_token,
         "nik": nik,
         "nama": nama,
+        "thumbnail_url": thumbnail_url,
+        "golden_ticket": golden_ticket,
+        "golden_ticket_at": golden_ticket_at,
+        "golden_ticket_by": golden_ticket_by,
         "biodata": extra,
         "face_photo": face_photo,
         "ktp_photo": ktp_photo,
@@ -1396,8 +1866,14 @@ async fn stream_events(
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| query.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
         .or_else(|| extract_token_from_cookie(&headers))
+        .or_else(|| {
+            if state.allow_query_token {
+                query.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+            } else {
+                None
+            }
+        })
         .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Silakan login petugas terlebih dahulu"))?;
 
     let mut conn = state
@@ -1413,6 +1889,31 @@ async fn stream_events(
     let _: PetugasSession = serde_json::from_str(&raw)
         .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Sesi tidak valid"))?;
 
+    let prev = state.sse_connections.fetch_add(1, Ordering::SeqCst);
+    if prev >= state.max_sse_connections {
+        state.sse_connections.fetch_sub(1, Ordering::SeqCst);
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Koneksi realtime sedang penuh, coba lagi sebentar",
+        ));
+    }
+    state.sse_gauge.set(prev + 1);
+
+    struct SseConnGuard {
+        counter: Arc<AtomicI64>,
+        gauge: IntGauge,
+    }
+    impl Drop for SseConnGuard {
+        fn drop(&mut self) {
+            let left = self.counter.fetch_sub(1, Ordering::SeqCst) - 1;
+            self.gauge.set(left.max(0));
+        }
+    }
+    let guard = SseConnGuard {
+        counter: Arc::clone(&state.sse_connections),
+        gauge: state.sse_gauge.clone(),
+    };
+
     let rx = state.tx_events.subscribe();
     let initial = serde_json::json!({
         "type": "connected",
@@ -1420,25 +1921,23 @@ async fn stream_events(
     })
     .to_string();
 
-    let stream = futures::stream::unfold((rx, Some(initial)), |(mut rx, first)| async move {
+    let stream = futures::stream::unfold((rx, Some(initial), guard), |(mut rx, first, guard)| async move {
         if let Some(data) = first {
-            return Some((Ok::<Event, Infallible>(Event::default().data(data)), (rx, None)));
+            return Some((Ok::<Event, Infallible>(Event::default().data(data)), (rx, None, guard)));
         }
-        loop {
-            match rx.recv().await {
-                Ok(msg) => {
-                    return Some((Ok::<Event, Infallible>(Event::default().data(msg)), (rx, None)));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let sync_msg = serde_json::json!({
-                        "type": "resync",
-                        "ts": Utc::now().to_rfc3339(),
-                    })
-                    .to_string();
-                    return Some((Ok::<Event, Infallible>(Event::default().data(sync_msg)), (rx, None)));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+        match rx.recv().await {
+            Ok(msg) => {
+                Some((Ok::<Event, Infallible>(Event::default().data(msg)), (rx, None, guard)))
             }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                let sync_msg = serde_json::json!({
+                    "type": "resync",
+                    "ts": Utc::now().to_rfc3339(),
+                })
+                .to_string();
+                Some((Ok::<Event, Infallible>(Event::default().data(sync_msg)), (rx, None, guard)))
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
         }
     });
 
@@ -1603,11 +2102,54 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     .execute(db)
     .await?;
 
+    // 007_anak.sql schema updates (idempotent)
+    sqlx::query(
+        "ALTER TABLE residents \
+         ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'dewasa', \
+         ADD COLUMN IF NOT EXISTS age_years SMALLINT, \
+         ADD COLUMN IF NOT EXISTS guardian_name_enc BYTEA, \
+         ADD COLUMN IF NOT EXISTS consent_guardian_at TIMESTAMPTZ, \
+         ADD COLUMN IF NOT EXISTS face_thumb_enc BYTEA",
+    )
+    .execute(db)
+    .await?;
+    let _ = sqlx::query("ALTER TABLE residents ALTER COLUMN nik_hash DROP NOT NULL")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE residents ALTER COLUMN nik_enc DROP NOT NULL")
+        .execute(db)
+        .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_residents_kind ON residents (kind)",
+    )
+    .execute(db)
+    .await;
+
+    // 008_golden_ticket.sql schema updates (idempotent manual checklist, no booth/gacha)
+    sqlx::query(
+        "ALTER TABLE residents \
+         ADD COLUMN IF NOT EXISTS golden_ticket BOOLEAN NOT NULL DEFAULT FALSE, \
+         ADD COLUMN IF NOT EXISTS golden_ticket_at TIMESTAMPTZ NULL, \
+         ADD COLUMN IF NOT EXISTS golden_ticket_by TEXT NULL",
+    )
+    .execute(db)
+    .await?;
+
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_residents_golden_ticket \
+         ON residents (id) WHERE golden_ticket = TRUE",
+    )
+    .execute(db)
+    .await;
+
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())
         .trim()
         .to_lowercase();
     let default_pass = std::env::var("PETUGAS_DEFAULT_PASS").unwrap_or_else(|_| "gerbang123".into());
+    if default_pass == "gerbang123" || default_pass == "change-me-petugas" || default_pass.len() < 8 {
+        warn!("PERINGATAN KEAMANAN: PETUGAS_DEFAULT_PASS masih memakai nilai default atau terlalu lemah! Segera ganti di .env.");
+    }
     let default_name =
         std::env::var("PETUGAS_DEFAULT_NAME").unwrap_or_else(|_| "Petugas Gerbang".into());
 
@@ -1629,6 +2171,9 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
         .trim()
         .to_lowercase();
     let admin_pass = std::env::var("ADMIN_PASSWORD").unwrap_or_else(|_| "admin123".into());
+    if admin_pass == "admin123" || admin_pass == "change-me-admin" || admin_pass.len() < 8 {
+        warn!("PERINGATAN KEAMANAN: ADMIN_PASSWORD masih memakai nilai default atau terlalu lemah! Segera ganti di .env.");
+    }
     let admin_name = std::env::var("ADMIN_NAME").unwrap_or_else(|_| "Administrator".into());
     let admin_pw_hash = to_hex(&hash_nik(&admin_pass, pepper)?);
     sqlx::query(
@@ -1705,8 +2250,18 @@ async fn main() -> anyhow::Result<()> {
     let enc_key = decode_hex_key(&std::env::var("DATA_ENC_KEY")?)?;
     let admin_token = std::env::var("ADMIN_API_TOKEN")?;
     let rate_ip_per_min: i64 = std::env::var("RATE_LIMIT_IP_PER_MIN")
-        .unwrap_or_else(|_| "30".into())
+        .unwrap_or_else(|_| "600".into())
         .parse()?;
+    let max_sse_connections: i64 = std::env::var("MAX_SSE_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(200);
+    let face_max_concurrency: usize = std::env::var("FACE_MAX_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2));
     let rate_nik_per_min: i64 = std::env::var("RATE_LIMIT_NIK_PER_MIN")
         .unwrap_or_else(|_| "5".into())
         .parse()?;
@@ -1714,6 +2269,52 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.363);
+    let require_head_turn = matches!(
+        std::env::var("REQUIRE_HEAD_TURN")
+            .unwrap_or_else(|_| "false".into())
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+    let retention_days: i64 = std::env::var("RETENTION_DAYS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&d| d > 0)
+        .unwrap_or(30);
+    let cookie_secure = matches!(
+        std::env::var("COOKIE_SECURE")
+            .unwrap_or_else(|_| "true".into())
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+    let allow_query_token = matches!(
+        std::env::var("ALLOW_QUERY_TOKEN")
+            .unwrap_or_else(|_| "false".into())
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+    let allowed_origins_raw = std::env::var("ALLOWED_ORIGINS").unwrap_or_else(|_| {
+        format!(
+            "{cors_origin},https://cekwarga.my.id,https://www.cekwarga.my.id,https://anak.cekwarga.my.id,https://petugas.cekwarga.my.id,https://admin.cekwarga.my.id,https://booth.cekwarga.my.id,http://localhost:3000"
+        )
+    });
+    let allowed_origins: Vec<String> = allowed_origins_raw
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let trusted_proxy_raw = std::env::var("TRUSTED_PROXY_CIDRS")
+        .unwrap_or_else(|_| "127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16".into());
+    let trusted_proxy_cidrs: Vec<(IpAddr, u8)> = trusted_proxy_raw
+        .split(',')
+        .filter_map(parse_cidr)
+        .collect();
+    let dummy_password_hash = to_hex(&hash_nik("dummy-timing-equalizer-v2", &pepper)?);
 
     let face_embedder = FaceEmbedder::from_env().map(Arc::new);
 
@@ -1731,6 +2332,29 @@ async fn main() -> anyhow::Result<()> {
         &["method", "path"],
     )?;
     registry.register(Box::new(http_requests.clone()))?;
+    let sse_gauge = IntGauge::new("sse_active_connections", "Active SSE connections")?;
+    registry.register(Box::new(sse_gauge.clone()))?;
+
+    // Warm in-memory embedding cache for fast O(N) duplicate/ban checks without decrypting rows
+    let initial_cache: Vec<CachedEmbedding> = sqlx::query(
+        "SELECT id, is_banned, face_embedding FROM residents WHERE face_embedding IS NOT NULL",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|r| {
+        let id: Uuid = r.get("id");
+        let is_banned: bool = r.get("is_banned");
+        let raw: Vec<u8> = r.get("face_embedding");
+        CachedEmbedding {
+            id,
+            is_banned,
+            embedding: bytes_to_embedding(&raw),
+        }
+    })
+    .collect();
+    info!("Embedding cache loaded: {} entries", initial_cache.len());
 
     let (tx_events, _) = tokio::sync::broadcast::channel::<String>(256);
 
@@ -1743,24 +2367,77 @@ async fn main() -> anyhow::Result<()> {
         rate_ip_per_min,
         rate_nik_per_min,
         face_match_threshold,
+        require_head_turn,
+        retention_days,
+        cookie_secure,
+        allow_query_token,
+        allowed_origins: Arc::new(allowed_origins.clone()),
+        trusted_proxy_cidrs: Arc::new(trusted_proxy_cidrs),
+        dummy_password_hash,
         face_embedder,
+        face_semaphore: Arc::new(tokio::sync::Semaphore::new(face_max_concurrency)),
+        embedding_cache: Arc::new(tokio::sync::RwLock::new(initial_cache)),
+        sse_connections: Arc::new(AtomicI64::new(0)),
+        max_sse_connections,
+        sse_gauge,
         registry,
         http_requests,
         tx_events,
     };
 
+    // UU PDP child selfie retention cleanup task
+    {
+        let cleanup_db = state.db.clone();
+        let days = state.retention_days;
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(6 * 60 * 60));
+            loop {
+                interval.tick().await;
+                let res = sqlx::query(
+                    "UPDATE residents \
+                     SET face_enc = NULL, face_thumb_enc = NULL \
+                     WHERE kind = 'anak' \
+                       AND (face_enc IS NOT NULL OR face_thumb_enc IS NOT NULL) \
+                       AND created_at < NOW() - ($1::bigint * INTERVAL '1 day')",
+                )
+                .bind(days)
+                .execute(&cleanup_db)
+                .await;
+                if let Ok(r) = res {
+                    if r.rows_affected() > 0 {
+                        info!("Retensi selfie anak: {} foto dihapus (> {} hari)", r.rows_affected(), days);
+                    }
+                }
+            }
+        });
+    }
+
+    let cors_origins: Vec<HeaderValue> = allowed_origins
+        .iter()
+        .filter_map(|o| o.parse::<HeaderValue>().ok())
+        .collect();
     let cors = CorsLayer::new()
-        .allow_origin(cors_origin.parse::<HeaderValue>()?)
+        .allow_origin(AllowOrigin::list(cors_origins))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
         .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
         .allow_credentials(true);
 
+    let trace_layer = TraceLayer::new_for_http().make_span_with(|req: &Request| {
+        tracing::info_span!(
+            "http_request",
+            method = %req.method(),
+            path = %req.uri().path(),
+        )
+    });
+
     let app = Router::new()
+        .route("/api/v1/config/public", get(public_config))
         .route("/api/v1/ocr/jobs", post(create_ocr_job))
         .route("/api/v1/ocr/jobs/:job_id", get(get_ocr_job))
         .route("/api/v1/ocr/jobs/:job_id/events", get(stream_ocr_job))
         .route("/api/v1/residents", post(create_resident))
         .route("/api/v1/warga/daftar", post(create_resident))
+        .route("/api/v1/warga/anak/daftar", post(create_anak))
         .route("/api/v1/warga/qr-by-nik/:nik", get(admin::public_qr_by_nik))
         .route("/api/v1/residents/:id", delete(delete_resident))
         .route("/api/v1/petugas/login", post(petugas_login))
@@ -1771,6 +2448,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/my-warga", get(admin::petugas_my_warga))
         .route("/api/v1/petugas/my-warga/:id", get(admin::petugas_my_warga_detail))
         .route("/api/v1/petugas/warga/daftar-langsung", post(petugas_daftar_langsung))
+        .route("/api/v1/petugas/warga/anak/daftar-langsung", post(petugas_daftar_anak_langsung))
         .route("/api/v1/petugas/warga/:id/checkin", post(petugas_checkin_warga))
         .route("/api/v1/petugas/warga/:id/tolak", post(petugas_tolak_warga))
         .route("/api/v1/petugas/warga/:id/verify-face", post(petugas_verify_face))
@@ -1778,6 +2456,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/warga/:id/unban", post(petugas_unban_warga))
         .route("/api/v1/petugas/kunjungan", post(petugas_create_kunjungan))
         .route("/api/v1/events/stream", get(stream_events))
+        .route("/api/v1/admin/golden", get(admin::admin_golden_overview))
+        .route("/api/v1/admin/warga/:id/golden", put(admin::admin_set_golden_ticket))
         .route("/api/v1/admin/stats", get(admin::admin_stats))
         .route("/api/v1/admin/undian", get(admin::admin_undian_list))
         .route("/api/v1/admin/undian/draw", post(admin::admin_undian_draw))
@@ -1796,11 +2476,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
+        .layer(middleware::from_fn_with_state(state.clone(), csrf_origin_check))
         .with_state(state)
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(TimeoutLayer::new(Duration::from_secs(15)))
-        .layer(TraceLayer::new_for_http())
+        .layer(trace_layer)
         .layer(cors);
 
     info!("API listening on {}", bind_addr);
@@ -1815,4 +2496,54 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn test_cidr_and_xff_rightmost_untrusted() {
+        let cidrs = vec![
+            parse_cidr("127.0.0.1/32").unwrap(),
+            parse_cidr("172.16.0.0/12").unwrap(),
+        ];
+        let mut headers = HeaderMap::new();
+        // Attacker spoofed "1.2.3.4", real client is "203.0.113.9", internal proxy is "172.18.0.5"
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 203.0.113.9, 172.18.0.5"),
+        );
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let resolved = extract_client_ip(peer, &headers, &cidrs);
+        assert_eq!(resolved, "203.0.113.9".parse::<IpAddr>().unwrap());
+
+        // Untrusted peer cannot spoof XFF
+        let untrusted_peer: IpAddr = "198.51.100.7".parse().unwrap();
+        assert_eq!(extract_client_ip(untrusted_peer, &headers, &cidrs), untrusted_peer);
+    }
+
+    #[test]
+    fn test_cookie_is_host_only() {
+        let c_prod = build_session_cookie("abc", 3600, true);
+        assert!(c_prod.contains("HttpOnly"));
+        assert!(c_prod.contains("SameSite=Lax"));
+        assert!(c_prod.contains("Path=/"));
+        assert!(c_prod.contains("Secure"));
+        assert!(!c_prod.contains("Domain="));
+
+        let c_dev = build_session_cookie("abc", 0, false);
+        assert!(!c_dev.contains("Secure"));
+        assert!(c_dev.contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn test_login_backoff_progression() {
+        assert_eq!(login_backoff_secs(1), 0);
+        assert_eq!(login_backoff_secs(2), 0);
+        assert_eq!(login_backoff_secs(3), 2);
+        assert_eq!(login_backoff_secs(4), 5);
+        assert_eq!(login_backoff_secs(7), 60);
+    }
 }

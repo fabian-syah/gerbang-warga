@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -19,7 +20,10 @@ import {
 } from "@/lib/api";
 import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { LiveFaceCamera } from "@/components/LiveFaceCamera";
-import { QrScannerPanel } from "@/components/QrScannerPanel";
+const QrScannerPanel = dynamic(
+  () => import("@/components/QrScannerPanel").then((m) => m.QrScannerPanel),
+  { ssr: false }
+);
 import { downloadQrPng } from "@/lib/qr";
 import type { MyWargaItem, PetugasSession, WargaDetailResponse } from "@/types/ocr";
 
@@ -75,17 +79,11 @@ function PetugasDashboardContent() {
   const [loadingMyWarga, setLoadingMyWarga] = useState(false);
 
   useEffect(() => {
-    const savedToken = getPetugasToken();
-    if (!savedToken) {
-      router.replace("/petugas/login");
-      return;
-    }
-    setToken(savedToken);
-    getPetugasMe(savedToken)
+    setToken("cookie");
+    getPetugasMe()
       .then((me) => setSession(me))
       .catch(() => {
-        clearPetugasToken();
-        router.replace("/petugas/login");
+        router.replace("/petugas/login?next=/petugas");
       })
       .finally(() => setLoadingAuth(false));
   }, [router]);
@@ -143,7 +141,7 @@ function PetugasDashboardContent() {
     }
   }, [token, session, activeTab, myWargaSearch, myWargaFilter, warga]);
 
-  const { isLive } = useRealtimeEvents(token && session ? token : null, handleRealtimeEvent);
+  const { isLive } = useRealtimeEvents(Boolean(session), handleRealtimeEvent);
 
   async function handleSelectMyWarga(id: string) {
     if (!token) return;
@@ -290,7 +288,7 @@ function PetugasDashboardContent() {
 
   if (loadingAuth) {
     return (
-      <main className="min-h-screen bg-[#F8FAFC] px-4 py-12 text-center text-base text-[#475569]">
+      <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-12 text-center text-base text-[#475569]">
         Memuat dashboard petugas...
       </main>
     );
@@ -303,29 +301,29 @@ function PetugasDashboardContent() {
   const isCheckinLocked = Boolean(banMatch);
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] px-4 py-6 sm:px-6 sm:py-10">
+    <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-6 sm:px-6 sm:py-10">
       <div className="mx-auto w-full max-w-4xl space-y-6">
-        <header className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+        <header className="nb-card bg-white p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <p className="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">
+                <p className="text-sm font-semibold uppercase tracking-wide text-[#111111]">
                   Dashboard Petugas
                 </p>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                     isLive
                       ? "border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46]"
-                      : "border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B]"
+                      : "border-[#111111] bg-[#F1F5F9] text-[#64748B]"
                   }`}
                 >
                   <span
-                    className={`h-2 w-2 rounded-full ${isLive ? "bg-[#059669]" : "bg-[#94A3B8]"}`}
+                    className={`h-2 w-2 rounded-full ${isLive ? "bg-[#2FD27A]" : "bg-[#94A3B8]"}`}
                   />
                   {isLive ? "Live" : "Offline"}
                 </span>
               </div>
-              <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">
+              <h1 className="mt-1 text-2xl font-bold text-[#111111]">
                 {session.nama}
               </h1>
             </div>
@@ -333,35 +331,41 @@ function PetugasDashboardContent() {
               {session.role === "admin" && (
                 <Link
                   href="/admin"
-                  className="inline-flex min-h-[48px] items-center justify-center rounded-lg bg-[#2563EB] px-4 py-2 text-base font-semibold text-white hover:bg-[#1D4ED8]"
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-lg bg-[#4D7CFF] px-4 py-2 text-base font-semibold text-white hover:opacity-90"
                 >
                   Dashboard Admin
                 </Link>
               )}
               <Link
                 href="/petugas/daftar"
-                className="inline-flex min-h-[48px] items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-base font-semibold text-white hover:bg-[#047857]"
+                className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#2FD27A] px-4 py-2 text-base font-extrabold text-[#111111]"
               >
-                Daftarkan Warga Baru
+                Daftarkan Dewasa
+              </Link>
+              <Link
+                href="/petugas/daftar-anak"
+                className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#4D7CFF] px-4 py-2 text-base font-extrabold text-white"
+              >
+                Daftarkan Anak
               </Link>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base font-medium text-[#111111] hover:bg-[#F1F5F9]"
               >
                 Keluar
               </button>
             </div>
           </div>
 
-          <nav className="mt-5 flex flex-wrap gap-2 border-t border-[#E2E8F0] pt-4">
+          <nav className="mt-5 flex flex-wrap gap-2 border-t border-[#111111] pt-4">
             <button
               type="button"
               onClick={() => setActiveTab("scan")}
               className={`min-h-[48px] rounded-lg border px-4 py-2 text-base font-semibold ${
                 activeTab === "scan"
-                  ? "border-[#2563EB] bg-[#2563EB] text-white"
-                  : "border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]"
+                  ? "border-[#111111] bg-[#4D7CFF] text-white"
+                  : "border-[#111111] bg-[#FFF6E0] text-[#111111] hover:bg-[#F1F5F9]"
               }`}
             >
               Scan QR / Cari NIK
@@ -371,8 +375,8 @@ function PetugasDashboardContent() {
               onClick={() => setActiveTab("my_warga")}
               className={`min-h-[48px] rounded-lg border px-4 py-2 text-base font-semibold ${
                 activeTab === "my_warga"
-                  ? "border-[#2563EB] bg-[#2563EB] text-white"
-                  : "border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]"
+                  ? "border-[#111111] bg-[#4D7CFF] text-white"
+                  : "border-[#111111] bg-[#FFF6E0] text-[#111111] hover:bg-[#F1F5F9]"
               }`}
             >
               Warga Saya
@@ -399,8 +403,8 @@ function PetugasDashboardContent() {
         )}
 
         {activeTab === "scan" && (
-          <section className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
-            <h2 className="text-xl font-semibold text-[#0F172A]">
+          <section className="rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
+            <h2 className="text-xl font-semibold text-[#111111]">
               Scan QR / Cari Warga via NIK
             </h2>
             <p className="mt-1 text-base text-[#475569]">
@@ -415,19 +419,19 @@ function PetugasDashboardContent() {
                   e.preventDefault();
                   void handleLookup(manualCode);
                 }}
-                className="flex flex-col gap-3 border-t border-[#CBD5E1] pt-4 sm:flex-row"
+                className="flex flex-col gap-3 border-t border-[#111111] pt-4 sm:flex-row"
               >
                 <input
                   type="text"
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
                   placeholder="Masukkan 16 digit NIK atau kode tiket (GW-...)"
-                  className="min-h-[48px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 font-mono text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                  className="min-h-[48px] flex-1 rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={busy || !manualCode.trim()}
-                  className="min-h-[48px] rounded-lg border border-[#2563EB] bg-white px-5 py-2.5 text-base font-semibold text-[#2563EB] hover:bg-[#EFF6FF] disabled:border-[#CBD5E1] disabled:text-[#94A3B8]"
+                  className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-5 py-2.5 text-base font-semibold text-[#111111] hover:bg-[#EFF6FF] disabled:border-[#111111] disabled:text-[#94A3B8]"
                 >
                   Cari Warga
                 </button>
@@ -437,9 +441,9 @@ function PetugasDashboardContent() {
         )}
 
         {activeTab === "my_warga" && (
-          <section className="space-y-4 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <section className="space-y-4 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             <div>
-              <h2 className="text-xl font-semibold text-[#0F172A]">Warga Saya</h2>
+              <h2 className="text-xl font-semibold text-[#111111]">Warga Saya</h2>
               <p className="mt-1 text-base text-[#475569]">
                 Daftar warga yang pernah Anda daftarkan langsung atau pernah Anda scan kunjungannya.
               </p>
@@ -450,7 +454,7 @@ function PetugasDashboardContent() {
               value={myWargaSearch}
               onChange={(e) => setMyWargaSearch(e.target.value)}
               placeholder="Cari Nama atau NIK..."
-              className="min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+              className="min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
             />
 
             <div className="flex flex-wrap gap-2">
@@ -469,9 +473,9 @@ function PetugasDashboardContent() {
                   className={`min-h-[44px] rounded-lg border px-4 py-1.5 text-sm font-semibold ${
                     myWargaFilter === key
                       ? key === "diban"
-                        ? "border-[#DC2626] bg-[#DC2626] text-white"
-                        : "border-[#2563EB] bg-[#2563EB] text-white"
-                      : "border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]"
+                        ? "border-[#111111] bg-[#FF4D4D] text-white"
+                        : "border-[#111111] bg-[#4D7CFF] text-white"
+                      : "border-[#111111] bg-[#FFF6E0] text-[#111111] hover:bg-[#F1F5F9]"
                   }`}
                 >
                   {label}
@@ -492,7 +496,7 @@ function PetugasDashboardContent() {
                     key={item.id}
                     type="button"
                     onClick={() => void handleSelectMyWarga(item.id)}
-                    className="flex w-full flex-col gap-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 text-left hover:border-[#2563EB] hover:bg-white sm:flex-row sm:items-center sm:justify-between"
+                    className="flex w-full flex-col gap-3 rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-4 text-left hover:border-[#111111] hover:bg-white sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="flex items-center gap-3">
                       {item.foto_wajah_url ? (
@@ -500,15 +504,15 @@ function PetugasDashboardContent() {
                         <img
                           src={item.foto_wajah_url}
                           alt={item.nama}
-                          className="h-14 w-14 shrink-0 rounded-lg border border-[#CBD5E1] object-cover"
+                          className="h-14 w-14 shrink-0 rounded-[10px] border-[2px] border-[#111111] object-cover"
                         />
                       ) : (
-                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-[#CBD5E1] bg-[#E2E8F0] text-xs text-[#475569]">
+                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[10px] border-[2px] border-[#111111] bg-[#E2E8F0] text-xs text-[#475569]">
                           Foto
                         </div>
                       )}
                       <div>
-                        <p className="text-lg font-bold text-[#0F172A]">{item.nama}</p>
+                        <p className="text-lg font-bold text-[#111111]">{item.nama}</p>
                         <p className="font-mono text-sm text-[#475569]">{item.nik}</p>
                         <p className="text-xs text-[#64748B]">
                           Terakhir: {formatTanggalIndo(item.last_action_at)}
@@ -517,7 +521,7 @@ function PetugasDashboardContent() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A]">
+                      <span className="rounded-[10px] border-[2px] border-[#111111] bg-white px-2.5 py-1 text-xs font-semibold text-[#111111]">
                         {item.sumber === "keduanya"
                           ? "Didaftarkan & Discan"
                           : item.sumber === "didaftarkan"
@@ -536,7 +540,7 @@ function PetugasDashboardContent() {
                         </span>
                       )}
                       {item.is_banned && (
-                        <span className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white">
+                        <span className="rounded-lg bg-[#FF4D4D] px-2.5 py-1 text-xs font-bold text-white">
                           DI-BAN
                         </span>
                       )}
@@ -552,9 +556,9 @@ function PetugasDashboardContent() {
         )}
 
         {warga && (
-          <section className="space-y-6 rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+          <section className="space-y-6 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             {banMatch && (
-              <div className="flex flex-col gap-3 rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 rounded-lg border-2 border-[#111111] bg-[#FEF2F2] p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="text-base font-bold text-[#991B1B]">
                     {banMatch.matched_by === "face"
@@ -568,7 +572,7 @@ function PetugasDashboardContent() {
                 <button
                   type="button"
                   onClick={() => setShowBanPopup(true)}
-                  className="min-h-[48px] shrink-0 rounded-lg bg-[#DC2626] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B91C1C]"
+                  className="min-h-[48px] shrink-0 rounded-lg bg-[#FF4D4D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B91C1C]"
                 >
                   Lihat Peringatan
                 </button>
@@ -616,12 +620,41 @@ function PetugasDashboardContent() {
               </div>
             )}
 
+            {warga.golden_ticket && (
+              <div
+                role="status"
+                className="flex flex-col gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-4 text-[#111111] shadow-[4px_4px_0_#111111] sm:flex-row sm:items-center"
+              >
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-[3px] border-[#111111] bg-white">
+                  <svg
+                    className="h-7 w-7 text-[#111111]"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z" />
+                  </svg>
+                </div>
+                <div>
+                  <p className="font-display text-xl font-extrabold uppercase tracking-tight">
+                    DAPAT GOLDEN TICKET
+                  </p>
+                  <p className="text-sm font-bold text-[#111111]/85">
+                    {warga.golden_ticket_by ? `Ditandai oleh @${warga.golden_ticket_by}` : "Terdaftar sebagai penerima Golden Ticket"}
+                    {warga.golden_ticket_at
+                      ? ` · ${formatTanggalIndo(warga.golden_ticket_at)}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {verifyResult && (
               <div
                 className={`rounded-lg border-2 p-4 text-base font-bold ${
                   verifyResult.matched
-                    ? "border-[#059669] bg-[#ECFDF5] text-[#065F46]"
-                    : "border-[#DC2626] bg-[#FEF2F2] text-[#991B1B]"
+                    ? "border-[#111111] bg-[#ECFDF5] text-[#065F46]"
+                    : "border-[#111111] bg-[#FEF2F2] text-[#991B1B]"
                 }`}
               >
                 {verifyResult.matched
@@ -638,7 +671,7 @@ function PetugasDashboardContent() {
                     onClick={() =>
                       setLightboxImg({ src: warga.face_photo!, title: `Foto Wajah — ${warga.nama}` })
                     }
-                    className="group overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-left"
+                    className="group overflow-hidden rounded-[10px] border-[2px] border-[#111111] bg-white text-left"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -651,7 +684,7 @@ function PetugasDashboardContent() {
                     </span>
                   </button>
                 ) : (
-                  <div className="flex h-44 w-full items-center justify-center rounded-lg border border-[#CBD5E1] bg-[#F1F5F9] text-sm text-[#64748B]">
+                  <div className="flex h-44 w-full items-center justify-center rounded-[10px] border-[2px] border-[#111111] bg-[#F1F5F9] text-sm text-[#64748B]">
                     Tidak ada foto wajah
                   </div>
                 )}
@@ -662,7 +695,7 @@ function PetugasDashboardContent() {
                     onClick={() =>
                       setLightboxImg({ src: warga.ktp_photo!, title: `Foto KTP — ${warga.nama}` })
                     }
-                    className="overflow-hidden rounded-lg border border-[#CBD5E1] bg-white text-left"
+                    className="overflow-hidden rounded-[10px] border-[2px] border-[#111111] bg-white text-left"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -683,7 +716,7 @@ function PetugasDashboardContent() {
                     setVerifyResult(null);
                     setShowVerifyModal(true);
                   }}
-                  className="min-h-[48px] w-full rounded-lg bg-[#2563EB] px-3 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                  className="min-h-[48px] w-full rounded-lg bg-[#4D7CFF] px-3 py-2 text-sm font-semibold text-white hover:opacity-90"
                 >
                   Verifikasi Wajah
                 </button>
@@ -692,21 +725,21 @@ function PetugasDashboardContent() {
               <div className="flex-1 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-2xl font-bold text-[#0F172A]">{warga.nama}</h2>
-                    <p className="font-mono text-base font-semibold text-[#2563EB]">{warga.nik}</p>
+                    <h2 className="text-2xl font-bold text-[#111111]">{warga.nama}</h2>
+                    <p className="font-mono text-base font-semibold text-[#111111]">{warga.nik}</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {warga.qr_token && (
                       <button
                         type="button"
                         onClick={() => void downloadQrPng(warga.qr_token!, warga.nama)}
-                        className="min-h-[44px] rounded-lg border border-[#2563EB] bg-white px-3.5 py-1.5 text-sm font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+                        className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3.5 py-1.5 text-sm font-semibold text-[#111111] hover:bg-[#EFF6FF]"
                       >
                         Download QR (PNG)
                       </button>
                     )}
                     {warga.is_banned && (
-                      <span className="inline-flex items-center rounded-lg bg-[#DC2626] px-3 py-1 text-sm font-bold text-white">
+                      <span className="inline-flex items-center rounded-lg bg-[#FF4D4D] px-3 py-1 text-sm font-bold text-white">
                         DIBLOKIR / BAN
                       </span>
                     )}
@@ -730,8 +763,8 @@ function PetugasDashboardContent() {
               </div>
             </div>
 
-            <div className="border-t border-[#CBD5E1] pt-5">
-              <label htmlFor="catatan" className="block text-base font-medium text-[#0F172A]">
+            <div className="border-t border-[#111111] pt-5">
+              <label htmlFor="catatan" className="block text-base font-medium text-[#111111]">
                 Catatan / Alasan (opsional)
               </label>
               <input
@@ -740,12 +773,12 @@ function PetugasDashboardContent() {
                 value={catatan}
                 onChange={(e) => setCatatan(e.target.value)}
                 placeholder="Contoh: Bertamu ke rumah blok A"
-                className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                className="mt-1.5 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
               />
 
               <label
                 htmlFor="nomor_undian"
-                className="mt-4 block text-base font-medium text-[#0F172A]"
+                className="mt-4 block text-base font-medium text-[#111111]"
               >
                 Nomor Undian (opsional)
               </label>
@@ -755,13 +788,13 @@ function PetugasDashboardContent() {
                 value={nomorUndian}
                 onChange={(e) => setNomorUndian(e.target.value)}
                 placeholder="Contoh: 001 atau A-125"
-                className="mt-1.5 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 font-mono text-base text-[#0F172A] placeholder-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                className="mt-1.5 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
               />
 
               {errorMsg && (
                 <div
                   role="alert"
-                  className="mt-3 rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] px-4 py-3 text-base font-medium text-[#991B1B]"
+                  className="mt-3 rounded-lg border-2 border-[#111111] bg-[#FEF2F2] px-4 py-3 text-base font-medium text-[#991B1B]"
                 >
                   {errorMsg}
                 </div>
@@ -772,7 +805,7 @@ function PetugasDashboardContent() {
                   type="button"
                   disabled={busy || isCheckinLocked}
                   onClick={() => void handleAction("diterima")}
-                  className="min-h-[56px] rounded-lg bg-[#059669] px-4 py-3 text-base font-semibold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+                  className="min-h-[56px] rounded-lg bg-[#2FD27A] px-4 py-3 text-base font-semibold text-[#111111] hover:opacity-90 disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B]"
                 >
                   {isCheckinLocked ? "Check-in Dikunci" : "Izinkan Masuk (Check-in)"}
                 </button>
@@ -780,7 +813,7 @@ function PetugasDashboardContent() {
                   type="button"
                   disabled={busy}
                   onClick={() => void handleAction("ditolak")}
-                  className="min-h-[56px] rounded-lg border-2 border-[#DC2626] bg-white px-4 py-3 text-base font-semibold text-[#DC2626] hover:bg-[#FEF2F2] disabled:opacity-50"
+                  className="min-h-[56px] rounded-lg border-2 border-[#111111] bg-white px-4 py-3 text-base font-semibold text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50"
                 >
                   Tolak
                 </button>
@@ -792,7 +825,7 @@ function PetugasDashboardContent() {
                       setBanReasonInput("");
                       setShowBanFormModal(true);
                     }}
-                    className="min-h-[56px] rounded-lg bg-[#DC2626] px-4 py-3 text-base font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+                    className="min-h-[56px] rounded-lg bg-[#FF4D4D] px-4 py-3 text-base font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
                   >
                     Ban Warga
                   </button>
@@ -801,7 +834,7 @@ function PetugasDashboardContent() {
                     type="button"
                     disabled={busy}
                     onClick={() => void handleUnban(warga.id)}
-                    className="min-h-[56px] rounded-lg border-2 border-[#475569] bg-white px-4 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-50"
+                    className="min-h-[56px] rounded-lg border-2 border-[#475569] bg-white px-4 py-3 text-base font-semibold text-[#111111] hover:bg-[#F1F5F9] disabled:opacity-50"
                   >
                     Cabut Ban (Unban)
                   </button>
@@ -809,9 +842,9 @@ function PetugasDashboardContent() {
               </div>
             </div>
 
-            <div className="border-t border-[#CBD5E1] pt-5">
+            <div className="border-t border-[#111111] pt-5">
               <div className="flex flex-wrap items-center gap-3">
-                <h3 className="text-lg font-semibold text-[#0F172A]">
+                <h3 className="text-lg font-semibold text-[#111111]">
                   Statistik & Riwayat Kunjungan
                 </h3>
                 <span className="rounded-lg border border-[#6EE7B7] bg-[#ECFDF5] px-3 py-1 text-sm font-semibold text-[#065F46]">
@@ -829,18 +862,18 @@ function PetugasDashboardContent() {
                   Belum ada riwayat kunjungan sebelumnya.
                 </p>
               ) : (
-                <ul className="mt-4 divide-y divide-[#E2E8F0] rounded-lg border border-[#CBD5E1]">
+                <ul className="mt-4 divide-y divide-[#111111]/30 rounded-[10px] border-[2px] border-[#111111]">
                   {warga.riwayat_kunjungan.map((item) => (
                     <li
                       key={item.id}
                       className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div>
-                        <p className="text-base font-medium text-[#0F172A]">
+                        <p className="text-base font-medium text-[#111111]">
                           {formatTanggalIndo(item.waktu_masuk)}
                         </p>
                         {item.nomor_undian && (
-                          <p className="font-mono text-sm font-semibold text-[#1D4ED8]">
+                          <p className="font-mono text-sm font-semibold text-[#111111]">
                             No. Undian: {item.nomor_undian}
                           </p>
                         )}
@@ -871,10 +904,10 @@ function PetugasDashboardContent() {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/75 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/75 p-4"
         >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border-4 border-[#DC2626] bg-white p-6">
-            <p className="text-sm font-bold uppercase tracking-wider text-[#DC2626]">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border-4 border-[#111111] bg-white p-6">
+            <p className="text-sm font-bold uppercase tracking-wider text-[#B91C1C]">
               Peringatan Keamanan Gerbang
             </p>
             <h2 className="mt-1 text-2xl font-bold text-[#991B1B]">
@@ -890,7 +923,7 @@ function PetugasDashboardContent() {
             )}
 
             <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3">
+              <div className="rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-3">
                 <p className="mb-2 text-sm font-semibold text-[#475569]">Foto Saat Ini</p>
                 {warga.face_photo ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
@@ -904,11 +937,11 @@ function PetugasDashboardContent() {
                     Tidak ada foto
                   </div>
                 )}
-                <p className="mt-2 text-base font-bold text-[#0F172A]">{warga.nama}</p>
+                <p className="mt-2 text-base font-bold text-[#111111]">{warga.nama}</p>
                 <p className="font-mono text-sm text-[#475569]">{warga.nik}</p>
               </div>
 
-              <div className="rounded-lg border-2 border-[#DC2626] bg-[#FEF2F2] p-3">
+              <div className="rounded-lg border-2 border-[#111111] bg-[#FEF2F2] p-3">
                 <p className="mb-2 text-sm font-semibold text-[#991B1B]">Foto Warga Asli Di-ban</p>
                 {banMatch.matched_warga.face_photo ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
@@ -940,14 +973,14 @@ function PetugasDashboardContent() {
               <button
                 type="button"
                 onClick={() => void handleUnban(banMatch.matched_warga.id)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-5 py-2.5 text-base font-semibold text-[#111111] hover:bg-[#F1F5F9]"
               >
                 Cabut Ban (Unban)
               </button>
               <button
                 type="button"
                 onClick={() => setShowBanPopup(false)}
-                className="min-h-[48px] rounded-lg bg-[#DC2626] px-6 py-2.5 text-base font-semibold text-white hover:bg-[#B91C1C]"
+                className="min-h-[48px] rounded-lg bg-[#FF4D4D] px-6 py-2.5 text-base font-semibold text-white hover:bg-[#B91C1C]"
               >
                 Tutup
               </button>
@@ -962,18 +995,18 @@ function PetugasDashboardContent() {
           role="dialog"
           aria-modal="true"
           onClick={() => setLightboxImg(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/90 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/90 p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-4xl space-y-3 rounded-xl bg-white p-4"
           >
             <div className="flex items-center justify-between gap-2">
-              <p className="text-base font-bold text-[#0F172A]">{lightboxImg.title}</p>
+              <p className="text-base font-bold text-[#111111]">{lightboxImg.title}</p>
               <button
                 type="button"
                 onClick={() => setLightboxImg(null)}
-                className="min-h-[44px] rounded-lg border border-[#CBD5E1] px-4 text-sm font-semibold text-[#0F172A]"
+                className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] px-4 text-sm font-semibold text-[#111111]"
               >
                 Tutup
               </button>
@@ -993,15 +1026,15 @@ function PetugasDashboardContent() {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/70 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/70 p-4"
         >
-          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl border border-[#CBD5E1] bg-white p-6">
+          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-6">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xl font-bold text-[#0F172A]">Verifikasi Wajah Langsung</h2>
+              <h2 className="text-xl font-bold text-[#111111]">Verifikasi Wajah Langsung</h2>
               <button
                 type="button"
                 onClick={() => setShowVerifyModal(false)}
-                className="min-h-[40px] rounded-lg border border-[#CBD5E1] px-3 text-sm font-semibold text-[#0F172A]"
+                className="min-h-[40px] rounded-[10px] border-[2px] border-[#111111] px-3 text-sm font-semibold text-[#111111]"
               >
                 Tutup
               </button>
@@ -1018,12 +1051,41 @@ function PetugasDashboardContent() {
               requireLiveness={false}
             />
 
+            {warga.golden_ticket && (
+              <div
+                role="status"
+                className="flex flex-col gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-4 text-[#111111] shadow-[4px_4px_0_#111111] sm:flex-row sm:items-center"
+              >
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-[3px] border-[#111111] bg-white">
+                  <svg
+                    className="h-7 w-7 text-[#111111]"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z" />
+                  </svg>
+                </div>
+                <div>
+                  <p className="font-display text-xl font-extrabold uppercase tracking-tight">
+                    DAPAT GOLDEN TICKET
+                  </p>
+                  <p className="text-sm font-bold text-[#111111]/85">
+                    {warga.golden_ticket_by ? `Ditandai oleh @${warga.golden_ticket_by}` : "Terdaftar sebagai penerima Golden Ticket"}
+                    {warga.golden_ticket_at
+                      ? ` · ${formatTanggalIndo(warga.golden_ticket_at)}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {verifyResult && (
               <div
                 className={`rounded-lg border-2 p-4 text-base font-bold ${
                   verifyResult.matched
-                    ? "border-[#059669] bg-[#ECFDF5] text-[#065F46]"
-                    : "border-[#DC2626] bg-[#FEF2F2] text-[#991B1B]"
+                    ? "border-[#111111] bg-[#ECFDF5] text-[#065F46]"
+                    : "border-[#111111] bg-[#FEF2F2] text-[#991B1B]"
                 }`}
               >
                 {verifyResult.matched
@@ -1036,7 +1098,7 @@ function PetugasDashboardContent() {
               type="button"
               disabled={!verifyPhoto || verifyBusy}
               onClick={() => void handleVerifyFaceSubmit()}
-              className="min-h-[52px] w-full rounded-lg bg-[#059669] px-5 py-3 text-base font-semibold text-white hover:bg-[#047857] disabled:bg-[#CBD5E1] disabled:text-[#64748B]"
+              className="min-h-[52px] w-full rounded-lg bg-[#2FD27A] px-5 py-3 text-base font-semibold text-[#111111] hover:opacity-90 disabled:bg-[#E2E8F0] disabled:text-[#64748B]"
             >
               {verifyBusy ? "Membandingkan Wajah..." : "Cocokkan Wajah Sekarang"}
             </button>
@@ -1049,19 +1111,19 @@ function PetugasDashboardContent() {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/60 p-4"
         >
           <form
             onSubmit={handleConfirmBan}
-            className="w-full max-w-md rounded-xl border border-[#CBD5E1] bg-white p-6"
+            className="w-full max-w-md rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-6"
           >
-            <h2 className="text-xl font-bold text-[#0F172A]">Ban Warga</h2>
+            <h2 className="text-xl font-bold text-[#111111]">Ban Warga</h2>
             <p className="mt-1 text-base text-[#475569]">
-              Warga: <span className="font-semibold text-[#0F172A]">{warga.nama}</span>
+              Warga: <span className="font-semibold text-[#111111]">{warga.nama}</span>
             </p>
             <div className="mt-4">
-              <label htmlFor="ban-reason" className="block text-base font-medium text-[#0F172A]">
-                Alasan Ban <span className="text-[#DC2626]">*</span>
+              <label htmlFor="ban-reason" className="block text-base font-medium text-[#111111]">
+                Alasan Ban <span className="text-[#B91C1C]">*</span>
               </label>
               <textarea
                 id="ban-reason"
@@ -1070,21 +1132,21 @@ function PetugasDashboardContent() {
                 value={banReasonInput}
                 onChange={(e) => setBanReasonInput(e.target.value)}
                 placeholder="Contoh: Rusuh / membuat keributan"
-                className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#0F172A] focus:border-[#DC2626] focus:outline-none"
+                className="mt-1.5 w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3.5 py-2.5 text-base text-[#111111] focus:border-[#111111] focus:outline-none"
               />
             </div>
             <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-end">
               <button
                 type="button"
                 onClick={() => setShowBanFormModal(false)}
-                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-base font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-5 py-2.5 text-base font-medium text-[#111111] hover:bg-[#F1F5F9]"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="min-h-[48px] rounded-lg bg-[#DC2626] px-5 py-2.5 text-base font-semibold text-white hover:bg-[#B91C1C]"
+                className="min-h-[48px] rounded-lg bg-[#FF4D4D] px-5 py-2.5 text-base font-semibold text-white hover:bg-[#B91C1C]"
               >
                 Konfirmasi Ban
               </button>
@@ -1100,7 +1162,7 @@ function InfoRow({ label, value, mono }: { label: string; value: string; mono?: 
   return (
     <div>
       <span className="text-sm text-[#64748B]">{label}: </span>
-      <span className={`font-medium text-[#0F172A] ${mono ? "font-mono" : ""}`}>{value}</span>
+      <span className={`font-medium text-[#111111] ${mono ? "font-mono" : ""}`}>{value}</span>
     </div>
   );
 }
@@ -1109,7 +1171,7 @@ export default function PetugasDashboardPage() {
   return (
     <Suspense
       fallback={
-        <main className="min-h-screen bg-[#F8FAFC] px-4 py-12 text-center text-base text-[#475569]">
+        <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-12 text-center text-base text-[#475569]">
           Memuat dashboard petugas...
         </main>
       }
