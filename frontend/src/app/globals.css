@@ -23,9 +23,9 @@
   --color-background: var(--nb-cream);
   --color-foreground: var(--nb-ink);
 
-  --font-sans: var(--font-lexend), Arial, sans-serif;
-  --font-display: var(--font-lexend), Arial, sans-serif;
-  --font-mono: var(--font-space-mono), ui-monospace, monospace;
+  --font-sans: "Lexend", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-display: "Lexend", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --shadow-nb: 4px 4px 0 #111111;
   --shadow-nb-lg: 6px 6px 0 #111111;
@@ -35,7 +35,7 @@
 body {
   background-color: var(--nb-cream);
   color: var(--nb-ink);
-  font-family: var(--font-lexend), Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: 16px;
 }
 

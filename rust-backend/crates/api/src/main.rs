@@ -30,11 +30,12 @@ use gerbang_core::{
     nik::validate_nik,
     types::{JobResponse, JobStatus},
 };
-use prometheus::{Encoder, IntCounterVec, Opts, Registry, TextEncoder};
+use prometheus::{Encoder, IntCounterVec, IntGauge, Opts, Registry, TextEncoder};
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use tokio::signal;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tower_http::{
     compression::CompressionLayer,
     cors::CorsLayer,
@@ -49,6 +50,13 @@ const MAX_FACE_DATAURL_BYTES: usize = 4 * 1024 * 1024;
 const PETUGAS_SESSION_TTL_SECS: u64 = 12 * 60 * 60;
 
 #[derive(Clone)]
+pub(crate) struct CachedEmbedding {
+    pub(crate) id: Uuid,
+    pub(crate) is_banned: bool,
+    pub(crate) embedding: Vec<f32>,
+}
+
+#[derive(Clone)]
 pub(crate) struct AppState {
     db: PgPool,
     redis: redis::Client,
@@ -61,6 +69,11 @@ pub(crate) struct AppState {
     require_head_turn: bool,
     retention_days: i64,
     face_embedder: Option<Arc<FaceEmbedder>>,
+    face_semaphore: Arc<tokio::sync::Semaphore>,
+    embedding_cache: Arc<tokio::sync::RwLock<Vec<CachedEmbedding>>>,
+    sse_connections: Arc<AtomicI64>,
+    max_sse_connections: i64,
+    sse_gauge: IntGauge,
     registry: Arc<Registry>,
     http_requests: IntCounterVec,
     tx_events: tokio::sync::broadcast::Sender<String>,
@@ -477,7 +490,19 @@ async fn insert_resident_inner(
                 })?,
             );
             if let Some(embedder) = &state.face_embedder {
-                match embedder.validate_and_embed_data_url(trimmed, true) {
+                let _permit = state
+                    .face_semaphore
+                    .acquire()
+                    .await
+                    .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
+                let emb_arc = Arc::clone(embedder);
+                let data_owned = trimmed.to_string();
+                let res = tokio::task::spawn_blocking(move || {
+                    emb_arc.validate_and_embed_data_url(&data_owned, true)
+                })
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses wajah"))?;
+                match res {
                     Ok((vec, thumb_opt)) => {
                         face_embedding = Some(embedding_to_bytes(&vec));
                         if let Some(thumb) = thumb_opt {
@@ -614,6 +639,15 @@ async fn insert_resident_inner(
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal simpan data")
     })?;
 
+    if let Some(emb) = new_emb_vec {
+        let mut cache = state.embedding_cache.write().await;
+        cache.push(CachedEmbedding {
+            id,
+            is_banned: false,
+            embedding: emb,
+        });
+    }
+
     emit_event(state, "warga_registered");
 
     Ok((
@@ -687,7 +721,19 @@ async fn insert_anak_inner(
     let mut face_thumb_enc: Option<Vec<u8>> = None;
 
     if let Some(embedder) = &state.face_embedder {
-        match embedder.validate_and_embed_data_url(trimmed_face, true) {
+        let _permit = state
+            .face_semaphore
+            .acquire()
+            .await
+            .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
+        let emb_arc = Arc::clone(embedder);
+        let data_owned = trimmed_face.to_string();
+        let res = tokio::task::spawn_blocking(move || {
+            emb_arc.validate_and_embed_data_url(&data_owned, true)
+        })
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses wajah"))?;
+        match res {
             Ok((vec, thumb_opt)) => {
                 face_embedding_bytes = Some(embedding_to_bytes(&vec));
                 new_emb_vec = Some(vec);
@@ -707,50 +753,55 @@ async fn insert_anak_inner(
         face_thumb_enc = encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok();
     }
 
-    // Check banned & duplicate residents by SFace cosine similarity
+    // Check banned & duplicate residents against in-memory embedding cache (never logs embeddings)
     if let Some(ce) = &new_emb_vec {
-        let rows = sqlx::query(
-            "SELECT is_banned, ban_reason, banned_at, face_embedding \
-             FROM residents WHERE face_embedding IS NOT NULL",
-        )
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| {
-            error!("anak face check db error: {}", e);
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa wajah")
-        })?;
-
-        for r in rows {
-            let emb_bytes: Vec<u8> = r.get("face_embedding");
-            let sim = cosine_similarity(ce, &bytes_to_embedding(&emb_bytes));
-            if sim >= state.face_match_threshold {
-                let is_banned: bool = r.get("is_banned");
-                if is_banned {
-                    let reason: Option<String> = r.get("ban_reason");
-                    let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
-                    let msg = format!(
-                        "Pendaftaran ditolak karena wajah terdaftar dalam daftar ban. Alasan: {}",
-                        reason.as_deref().unwrap_or("-")
-                    );
-                    return Err((
-                        StatusCode::FORBIDDEN,
-                        Json(ErrorBody {
-                            detail: msg.clone(),
-                            code: Some("WARGA_BANNED".to_string()),
-                            message: Some(msg),
-                            matched_by: Some("face".to_string()),
-                            similarity: Some(sim),
-                            ban_reason: reason,
-                            banned_at,
-                        }),
-                    ));
+        let hit: Option<(bool, f32, Uuid)> = {
+            let cache = state.embedding_cache.read().await;
+            let mut found = None;
+            for entry in cache.iter() {
+                let sim = cosine_similarity(ce, &entry.embedding);
+                if sim >= state.face_match_threshold {
+                    found = Some((entry.is_banned, sim, entry.id));
+                    if entry.is_banned {
+                        break;
+                    }
                 }
-                return Err(api_error_coded(
-                    StatusCode::CONFLICT,
-                    "FACE_ALREADY_REGISTERED",
-                    "Anak/wajah ini sudah terdaftar, silakan tanyakan ke petugas.",
+            }
+            found
+        };
+
+        if let Some((is_banned, sim, matched_id)) = hit {
+            if is_banned {
+                let ban_row = sqlx::query("SELECT ban_reason, banned_at FROM residents WHERE id = $1")
+                    .bind(matched_id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten();
+                let reason: Option<String> = ban_row.as_ref().and_then(|r| r.get("ban_reason"));
+                let banned_at: Option<DateTime<Utc>> = ban_row.as_ref().and_then(|r| r.get("banned_at"));
+                let msg = format!(
+                    "Pendaftaran ditolak karena wajah terdaftar dalam daftar ban. Alasan: {}",
+                    reason.as_deref().unwrap_or("-")
+                );
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(ErrorBody {
+                        detail: msg.clone(),
+                        code: Some("WARGA_BANNED".to_string()),
+                        message: Some(msg),
+                        matched_by: Some("face".to_string()),
+                        similarity: Some(sim),
+                        ban_reason: reason,
+                        banned_at,
+                    }),
                 ));
             }
+            return Err(api_error_coded(
+                StatusCode::CONFLICT,
+                "FACE_ALREADY_REGISTERED",
+                "Anak/wajah ini sudah terdaftar, silakan tanyakan ke petugas.",
+            ));
         }
     }
 
@@ -797,6 +848,15 @@ async fn insert_anak_inner(
         error!("anak insert db error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan pendaftaran anak")
     })?;
+
+    if let Some(emb) = new_emb_vec {
+        let mut cache = state.embedding_cache.write().await;
+        cache.push(CachedEmbedding {
+            id,
+            is_banned: false,
+            embedding: emb,
+        });
+    }
 
     emit_event(state, "warga_registered");
 
@@ -1647,6 +1707,31 @@ async fn stream_events(
     let _: PetugasSession = serde_json::from_str(&raw)
         .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Sesi tidak valid"))?;
 
+    let prev = state.sse_connections.fetch_add(1, Ordering::SeqCst);
+    if prev >= state.max_sse_connections {
+        state.sse_connections.fetch_sub(1, Ordering::SeqCst);
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Koneksi realtime sedang penuh, coba lagi sebentar",
+        ));
+    }
+    state.sse_gauge.set(prev + 1);
+
+    struct SseConnGuard {
+        counter: Arc<AtomicI64>,
+        gauge: IntGauge,
+    }
+    impl Drop for SseConnGuard {
+        fn drop(&mut self) {
+            let left = self.counter.fetch_sub(1, Ordering::SeqCst) - 1;
+            self.gauge.set(left.max(0));
+        }
+    }
+    let guard = SseConnGuard {
+        counter: Arc::clone(&state.sse_connections),
+        gauge: state.sse_gauge.clone(),
+    };
+
     let rx = state.tx_events.subscribe();
     let initial = serde_json::json!({
         "type": "connected",
@@ -1654,14 +1739,14 @@ async fn stream_events(
     })
     .to_string();
 
-    let stream = futures::stream::unfold((rx, Some(initial)), |(mut rx, first)| async move {
+    let stream = futures::stream::unfold((rx, Some(initial), guard), |(mut rx, first, guard)| async move {
         if let Some(data) = first {
-            return Some((Ok::<Event, Infallible>(Event::default().data(data)), (rx, None)));
+            return Some((Ok::<Event, Infallible>(Event::default().data(data)), (rx, None, guard)));
         }
         loop {
             match rx.recv().await {
                 Ok(msg) => {
-                    return Some((Ok::<Event, Infallible>(Event::default().data(msg)), (rx, None)));
+                    return Some((Ok::<Event, Infallible>(Event::default().data(msg)), (rx, None, guard)));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let sync_msg = serde_json::json!({
@@ -1669,7 +1754,7 @@ async fn stream_events(
                         "ts": Utc::now().to_rfc3339(),
                     })
                     .to_string();
-                    return Some((Ok::<Event, Infallible>(Event::default().data(sync_msg)), (rx, None)));
+                    return Some((Ok::<Event, Infallible>(Event::default().data(sync_msg)), (rx, None, guard)));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
@@ -2036,8 +2121,18 @@ async fn main() -> anyhow::Result<()> {
     let enc_key = decode_hex_key(&std::env::var("DATA_ENC_KEY")?)?;
     let admin_token = std::env::var("ADMIN_API_TOKEN")?;
     let rate_ip_per_min: i64 = std::env::var("RATE_LIMIT_IP_PER_MIN")
-        .unwrap_or_else(|_| "30".into())
+        .unwrap_or_else(|_| "600".into())
         .parse()?;
+    let max_sse_connections: i64 = std::env::var("MAX_SSE_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(200);
+    let face_max_concurrency: usize = std::env::var("FACE_MAX_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2));
     let rate_nik_per_min: i64 = std::env::var("RATE_LIMIT_NIK_PER_MIN")
         .unwrap_or_else(|_| "5".into())
         .parse()?;
@@ -2075,6 +2170,29 @@ async fn main() -> anyhow::Result<()> {
         &["method", "path"],
     )?;
     registry.register(Box::new(http_requests.clone()))?;
+    let sse_gauge = IntGauge::new("sse_active_connections", "Active SSE connections")?;
+    registry.register(Box::new(sse_gauge.clone()))?;
+
+    // Warm in-memory embedding cache for fast O(N) duplicate/ban checks without decrypting rows
+    let initial_cache: Vec<CachedEmbedding> = sqlx::query(
+        "SELECT id, is_banned, face_embedding FROM residents WHERE face_embedding IS NOT NULL",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|r| {
+        let id: Uuid = r.get("id");
+        let is_banned: bool = r.get("is_banned");
+        let raw: Vec<u8> = r.get("face_embedding");
+        CachedEmbedding {
+            id,
+            is_banned,
+            embedding: bytes_to_embedding(&raw),
+        }
+    })
+    .collect();
+    info!("Embedding cache loaded: {} entries", initial_cache.len());
 
     let (tx_events, _) = tokio::sync::broadcast::channel::<String>(256);
 
@@ -2090,6 +2208,11 @@ async fn main() -> anyhow::Result<()> {
         require_head_turn,
         retention_days,
         face_embedder,
+        face_semaphore: Arc::new(tokio::sync::Semaphore::new(face_max_concurrency)),
+        embedding_cache: Arc::new(tokio::sync::RwLock::new(initial_cache)),
+        sse_connections: Arc::new(AtomicI64::new(0)),
+        max_sse_connections,
+        sse_gauge,
         registry,
         http_requests,
         tx_events,

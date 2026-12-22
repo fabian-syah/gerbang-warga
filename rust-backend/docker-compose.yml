@@ -20,8 +20,8 @@ services:
       DATABASE_URL: postgres://gerbang:gerbang_secret@postgres:5432/gerbang_warga
       AUTH_TYPE: scram-sha-256
       POOL_MODE: transaction
-      MAX_CLIENT_CONN: 500
-      DEFAULT_POOL_SIZE: 25
+      MAX_CLIENT_CONN: 1000
+      DEFAULT_POOL_SIZE: 60
     depends_on:
       postgres:
         condition: service_healthy

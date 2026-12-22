@@ -1,0 +1,14 @@
+# Starting-point PostgreSQL 16 tuning for a 32 GB RAM VPS
+# Always benchmark and measure with EXPLAIN ANALYZE + pg_stat_statements
+
+shared_buffers = 8GB
+effective_cache_size = 20GB
+work_mem = 16MB
+maintenance_work_mem = 1GB
+max_connections = 200
+random_page_cost = 1.1
+effective_io_concurrency = 200
+wal_buffers = 16MB
+checkpoint_completion_target = 0.9
+min_wal_size = 1GB
+max_wal_size = 4GB
