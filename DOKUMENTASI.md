@@ -328,15 +328,18 @@ npm run build
 - **Migrasi `007_anak.sql`:** menambah `kind`, `age_years`, `guardian_name_enc`, `consent_guardian_at`, `face_thumb_enc` di `residents`; `nik_hash`/`nik_enc` boleh `NULL` khusus `kind = 'anak'`.
 - **Flag `REQUIRE_HEAD_TURN`:** default `false`, diekspos via `GET /api/v1/config/public`. Kode head-turn lama di `LiveFaceCamera.tsx` tetap dipertahankan.
 
-### B. Booth & Golden Ticket
-- **Migrasi `008_booth_golden.sql`:** tabel `booths`, `settings`, `booth_scans`, kolom `petugas.booth_id`, dan kolom `golden_status`, `golden_assigned_at`, `golden_redeemed_at`, `golden_redeemed_booth_id`, `golden_redeemed_by` pada `residents`.
-- **Aturan atomik (`crates/api/src/booth.rs`):**
-  - `POST /api/v1/booth/scan`: status ditentukan pada scan pertama di booth mana pun (peluang `golden_probability`, dibatasi `golden_quota`) dengan increment atomik `golden_given` di dalam transaksi Postgres. Hasil permanen & idempoten.
-  - `POST /api/v1/booth/redeem`: atomik `UPDATE ... WHERE golden_status='golden' AND golden_redeemed_at IS NULL RETURNING`. Jika 0 baris → `409 Conflict` (`GOLDEN_ALREADY_REDEEMED`).
-  - Memakai thumbnail selfie kecil (`face_thumb_enc`, 160×160 JPEG) sehingga tidak mendekripsi foto penuh saat scan.
-- **Endpoint admin:** `GET /api/v1/admin/golden`, `PUT /api/v1/admin/golden/settings`, `POST /api/v1/admin/golden/:id/set`, CRUD `/api/v1/admin/booths`.
-- **UI `/booth`:** scanner QR lazy-load + hasil layar penuh (**GOLDEN**, **BELUM BERUNTUNG**, **SUDAH DITUKAR**) dengan ikon + teks + thumbnail + nama.
-- **Tab admin `Golden Ticket`:** statistik kuota realtime, pengaturan peluang & kuota, CRUD booth, dan cabut/beri golden manual (masuk `audit_logs`).
+### B. Checklist Golden Ticket (Manual Admin)
+- **Migrasi `008_golden_ticket.sql`:** menambah kolom `golden_ticket BOOLEAN NOT NULL DEFAULT FALSE`, `golden_ticket_at TIMESTAMPTZ NULL`, dan `golden_ticket_by TEXT NULL` pada tabel `residents`, serta partial index `idx_residents_golden_ticket ON residents(id) WHERE golden_ticket = TRUE` (tetap mempertahankan `idx_residents_qr_token`).
+- **Tanpa booth & tanpa gacha:** Golden Ticket sepenuhnya checklist manual oleh admin (bukan acak, tanpa kuota/probabilitas, dan tanpa halaman `/booth`).
+- **Endpoint admin:**
+  - `PUT /api/v1/admin/warga/:id/golden` — body `{ "golden_ticket": true | false }`; memperbarui status, `golden_ticket_at`, `golden_ticket_by`, mencatat ke `audit_logs`, dan mem-broadcast event realtime `golden_ticket_updated` via SSE `/api/v1/events/stream`.
+  - `GET /api/v1/admin/golden` — ringkasan jumlah (`total_golden`, `total_dewasa`, `total_anak`) dan daftar warga dengan `golden_ticket = TRUE`.
+- **UI `/admin`:**
+  - Checkbox **Golden Ticket** + tombol **Simpan** langsung di tabel **Warga** dan modal **Edit Warga**, plus filter **Golden Ticket** di toolbar.
+  - Tab **Golden Ticket** (terpisah dari tab **Undian**) menampilkan ringkasan realtime penerima (total, dewasa, anak) dan daftar penerima dengan tombol **Cabut & Simpan**.
+- **UI `/petugas`:**
+  - Endpoint lookup/scan QR petugas mengembalikan `golden_ticket`, `golden_ticket_at`, `golden_ticket_by`, `kind`, `usia`, dan `thumbnail_url` (dilindungi autentikasi petugas/admin).
+  - Jika `golden_ticket === true`, banner mencolok **DAPAT GOLDEN TICKET** (`#FFC700`, border `3px solid #111`, ikon bintang + teks tebal + info waktu & admin) tampil paling atas pada hasil scan. Jika `false`, kartu warga tampil normal.
 
 ### C. UI Neobrutalism
 - Token Tailwind v4 `@theme` di `frontend/src/app/globals.css`: latar `#FFF6E0`, tinta `#111111`, emas `#FFC700`, merah `#FF4D4D`, biru `#4D7CFF`, hijau `#2FD27A`, border `3px solid #111`, radius `12px`, shadow keras `4px 4px 0 #111`, `color-scheme: light`, dan menghormati `prefers-reduced-motion`.

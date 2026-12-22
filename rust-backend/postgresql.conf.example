@@ -1,14 +1,25 @@
-# Starting-point PostgreSQL 16 tuning for a 32 GB RAM VPS
-# Always benchmark and measure with EXPLAIN ANALYZE + pg_stat_statements
+# PostgreSQL 16 tuning profiles (benchmark with EXPLAIN ANALYZE + pg_stat_statements)
 
-shared_buffers = 8GB
-effective_cache_size = 20GB
-work_mem = 16MB
-maintenance_work_mem = 1GB
-max_connections = 200
+# --- Profile 1: Dedicated VPS (32 GB RAM, Postgres only) ---
+# shared_buffers = 8GB
+# effective_cache_size = 20GB
+# work_mem = 16MB
+# maintenance_work_mem = 1GB
+# max_connections = 200
+# random_page_cost = 1.1
+# effective_io_concurrency = 200
+# wal_buffers = 16MB
+# checkpoint_completion_target = 0.9
+# min_wal_size = 1GB
+# max_wal_size = 4GB
+
+# --- Profile 2: Shared VPS (multi-service: API + Worker + Redis + Next.js + Nginx) ---
+shared_buffers = 2GB          # 2GB–4GB depending on free RAM
+effective_cache_size = 8GB    # 8GB–12GB depending on free RAM
+work_mem = 8MB
+maintenance_work_mem = 256MB
+max_connections = 150
 random_page_cost = 1.1
 effective_io_concurrency = 200
 wal_buffers = 16MB
 checkpoint_completion_target = 0.9
-min_wal_size = 1GB
-max_wal_size = 4GB

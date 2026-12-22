@@ -66,30 +66,6 @@ export interface PetugasSession {
   username: string;
   nama: string;
   role: "petugas" | "admin";
-  booth_id?: string | null;
-  booth_nama?: string | null;
-}
-
-export interface BoothItem {
-  id: string;
-  kode: string;
-  nama: string;
-  aktif: boolean;
-  created_at?: string;
-}
-
-export interface BoothScanResponse {
-  id: string;
-  qr_token: string;
-  nama: string;
-  kind: "dewasa" | "anak";
-  usia: number | null;
-  thumbnail_url: string | null;
-  is_banned: boolean;
-  golden_status: "belum_dicek" | "tidak" | "golden";
-  redeemed: boolean;
-  redeemed_at: string | null;
-  redeemed_booth: string | null;
 }
 
 export interface AdminGoldenItem {
@@ -97,19 +73,17 @@ export interface AdminGoldenItem {
   kind: "dewasa" | "anak";
   age_years: number | null;
   qr_token: string | null;
+  nik: string;
   nama: string;
-  golden_status: string;
-  assigned_at: string | null;
-  redeemed_at: string | null;
-  redeemed_booth: string | null;
+  golden_ticket: boolean;
+  golden_ticket_at: string | null;
+  golden_ticket_by: string | null;
 }
 
 export interface AdminGoldenOverview {
-  golden_probability: number;
-  golden_quota: number;
-  golden_given: number;
-  golden_redeemed: number;
-  golden_remaining: number;
+  total_golden: number;
+  total_dewasa: number;
+  total_anak: number;
   items: AdminGoldenItem[];
 }
 
@@ -158,6 +132,9 @@ export interface AdminWargaItem {
   is_banned: boolean;
   ban_reason: string | null;
   banned_at: string | null;
+  golden_ticket?: boolean;
+  golden_ticket_at?: string | null;
+  golden_ticket_by?: string | null;
   created_at: string;
 }
 
@@ -232,13 +209,18 @@ export interface WargaDetailResponse {
   id: string;
   kind?: "dewasa" | "anak";
   age_years?: number | null;
+  usia?: number | null;
   guardian_name?: string | null;
   qr_token: string | null;
   nik: string;
   nama: string;
   biodata: Record<string, string | undefined>;
   face_photo: string | null;
+  thumbnail_url?: string | null;
   ktp_photo: string | null;
+  golden_ticket?: boolean;
+  golden_ticket_at?: string | null;
+  golden_ticket_by?: string | null;
   edited_after_ocr: boolean;
   edited_fields: string[];
   liveness_challenge: string | null;

@@ -477,12 +477,18 @@ export async function adminDeletePetugas(token: string, id: string): Promise<voi
 
 export async function adminListWarga(
   token: string,
-  params: { q?: string; banned?: boolean | null; kind?: "all" | "dewasa" | "anak" }
+  params: {
+    q?: string;
+    banned?: boolean | null;
+    kind?: "all" | "dewasa" | "anak";
+    golden?: boolean | null;
+  }
 ): Promise<{ total: number; items: AdminWargaItem[] }> {
   const qs = new URLSearchParams();
   if (params.q?.trim()) qs.set("q", params.q.trim());
   if (typeof params.banned === "boolean") qs.set("banned", String(params.banned));
   if (params.kind && params.kind !== "all") qs.set("kind", params.kind);
+  if (typeof params.golden === "boolean") qs.set("golden", String(params.golden));
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga?${qs.toString()}`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -691,81 +697,6 @@ export async function adminResetUndian(token: string): Promise<{ ok: boolean; de
   }
 }
 
-export async function listActiveBooths(token: string): Promise<import("@/types/ocr").BoothItem[]> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/booths`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw await parseApiError(res);
-    const data = (await res.json()) as { items: import("@/types/ocr").BoothItem[] };
-    return data.items;
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function selectPetugasBooth(
-  token: string,
-  boothId: string
-): Promise<{ ok: boolean; booth_id: string; booth_nama: string }> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/petugas/booth`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ booth_id: boothId }),
-    });
-    if (!res.ok) throw await parseApiError(res);
-    return (await res.json()) as { ok: boolean; booth_id: string; booth_nama: string };
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function boothScan(
-  token: string,
-  qrToken: string,
-  boothId?: string
-): Promise<import("@/types/ocr").BoothScanResponse> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/booth/scan`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ token: qrToken, booth_id: boothId || null }),
-    });
-    if (!res.ok) throw await parseApiError(res);
-    return (await res.json()) as import("@/types/ocr").BoothScanResponse;
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function boothRedeem(
-  token: string,
-  qrToken: string,
-  boothId?: string
-): Promise<{ ok: boolean; redeemed_at: string; redeemed_booth: string | null }> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/booth/redeem`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ token: qrToken, booth_id: boothId || null }),
-    });
-    if (!res.ok) throw await parseApiError(res);
-    return (await res.json()) as { ok: boolean; redeemed_at: string; redeemed_booth: string | null };
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
 export async function adminGetGolden(
   token: string
 ): Promise<import("@/types/ocr").AdminGoldenOverview> {
@@ -780,111 +711,37 @@ export async function adminGetGolden(
   }
 }
 
-export async function adminUpdateGoldenSettings(
-  token: string,
-  goldenProbability: number,
-  goldenQuota: number
-): Promise<void> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/golden/settings`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        golden_probability: goldenProbability,
-        golden_quota: goldenQuota,
-      }),
-    });
-    if (!res.ok) throw await parseApiError(res);
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function adminSetGoldenManual(
+export async function adminSetGoldenTicket(
   token: string,
   residentId: string,
-  action: "grant" | "revoke"
-): Promise<void> {
+  goldenTicket: boolean
+): Promise<{
+  ok: boolean;
+  id: string;
+  golden_ticket: boolean;
+  golden_ticket_at: string | null;
+  golden_ticket_by: string | null;
+}> {
   try {
     const res = await fetch(
-      `${API_BASE_URL}/api/v1/admin/golden/${encodeURIComponent(residentId)}/set`,
+      `${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(residentId)}/golden`,
       {
-        method: "POST",
+        method: "PUT",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ golden_ticket: goldenTicket }),
       }
     );
     if (!res.ok) throw await parseApiError(res);
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function adminListBooths(token: string): Promise<import("@/types/ocr").BoothItem[]> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/booths`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw await parseApiError(res);
-    const data = (await res.json()) as { items: import("@/types/ocr").BoothItem[] };
-    return data.items;
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function adminCreateBooth(
-  token: string,
-  payload: { kode: string; nama: string; aktif: boolean }
-): Promise<void> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/booths`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw await parseApiError(res);
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function adminUpdateBooth(
-  token: string,
-  id: string,
-  payload: { kode: string; nama: string; aktif: boolean }
-): Promise<void> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/booths/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw await parseApiError(res);
-  } catch (err) {
-    handleNetworkError(err);
-  }
-}
-
-export async function adminDeleteBooth(token: string, id: string): Promise<void> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/admin/booths/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as {
+      ok: boolean;
+      id: string;
+      golden_ticket: boolean;
+      golden_ticket_at: string | null;
+      golden_ticket_by: string | null;
+    };
   } catch (err) {
     handleNetworkError(err);
   }

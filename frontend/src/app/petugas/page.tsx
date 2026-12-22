@@ -343,12 +343,6 @@ function PetugasDashboardContent() {
                 </Link>
               )}
               <Link
-                href="/booth"
-                className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111]"
-              >
-                Mode Booth
-              </Link>
-              <Link
                 href="/petugas/daftar"
                 className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#2FD27A] px-4 py-2 text-base font-extrabold text-[#111111]"
               >
@@ -629,6 +623,35 @@ function PetugasDashboardContent() {
                     Lihat Foto
                   </button>
                 )}
+              </div>
+            )}
+
+            {warga.golden_ticket && (
+              <div
+                role="status"
+                className="flex flex-col gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-4 text-[#111111] shadow-[4px_4px_0_#111111] sm:flex-row sm:items-center"
+              >
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-[3px] border-[#111111] bg-white">
+                  <svg
+                    className="h-7 w-7 text-[#111111]"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z" />
+                  </svg>
+                </div>
+                <div>
+                  <p className="font-display text-xl font-extrabold uppercase tracking-tight">
+                    DAPAT GOLDEN TICKET
+                  </p>
+                  <p className="text-sm font-bold text-[#111111]/85">
+                    {warga.golden_ticket_by ? `Ditandai oleh @${warga.golden_ticket_by}` : "Terdaftar sebagai penerima Golden Ticket"}
+                    {warga.golden_ticket_at
+                      ? ` · ${formatTanggalIndo(warga.golden_ticket_at)}`
+                      : ""}
+                  </p>
+                </div>
               </div>
             )}
 
@@ -1033,6 +1056,35 @@ function PetugasDashboardContent() {
               defaultFacing="environment"
               requireLiveness={false}
             />
+
+            {warga.golden_ticket && (
+              <div
+                role="status"
+                className="flex flex-col gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-4 text-[#111111] shadow-[4px_4px_0_#111111] sm:flex-row sm:items-center"
+              >
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-[3px] border-[#111111] bg-white">
+                  <svg
+                    className="h-7 w-7 text-[#111111]"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z" />
+                  </svg>
+                </div>
+                <div>
+                  <p className="font-display text-xl font-extrabold uppercase tracking-tight">
+                    DAPAT GOLDEN TICKET
+                  </p>
+                  <p className="text-sm font-bold text-[#111111]/85">
+                    {warga.golden_ticket_by ? `Ditandai oleh @${warga.golden_ticket_by}` : "Terdaftar sebagai penerima Golden Ticket"}
+                    {warga.golden_ticket_at
+                      ? ` · ${formatTanggalIndo(warga.golden_ticket_at)}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {verifyResult && (
               <div

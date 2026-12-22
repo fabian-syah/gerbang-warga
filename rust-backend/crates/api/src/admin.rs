@@ -339,6 +339,8 @@ pub(crate) struct WargaListQuery {
     banned: Option<bool>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    golden: Option<bool>,
     #[serde(default = "default_page")]
     page: usize,
     #[serde(default = "default_limit")]
@@ -360,7 +362,8 @@ pub(crate) async fn admin_list_warga(
     let (_, _) = require_admin(&state, &headers).await?;
 
     let rows = sqlx::query(
-        "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, is_banned, ban_reason, banned_at, created_at \
+        "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+                is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
          FROM residents ORDER BY created_at DESC",
     )
     .fetch_all(&state.db)
@@ -392,6 +395,12 @@ pub(crate) async fn admin_list_warga(
         let is_banned: bool = r.get("is_banned");
         if let Some(bf) = query.banned {
             if is_banned != bf {
+                continue;
+            }
+        }
+        let golden_ticket: bool = r.get("golden_ticket");
+        if let Some(gf) = query.golden {
+            if golden_ticket != gf {
                 continue;
             }
         }
@@ -428,6 +437,8 @@ pub(crate) async fn admin_list_warga(
         let qr_token: Option<String> = r.get("qr_token");
         let ban_reason: Option<String> = r.get("ban_reason");
         let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
+        let golden_ticket_at: Option<DateTime<Utc>> = r.get("golden_ticket_at");
+        let golden_ticket_by: Option<String> = r.get("golden_ticket_by");
         let created_at: DateTime<Utc> = r.get("created_at");
 
         filtered.push(serde_json::json!({
@@ -442,6 +453,9 @@ pub(crate) async fn admin_list_warga(
             "is_banned": is_banned,
             "ban_reason": ban_reason,
             "banned_at": banned_at,
+            "golden_ticket": golden_ticket,
+            "golden_ticket_at": golden_ticket_at,
+            "golden_ticket_by": golden_ticket_by,
             "created_at": created_at,
         }));
     }
@@ -1305,4 +1319,176 @@ pub(crate) async fn admin_undian_reset(
         "ok": true,
         "deleted": res.rows_affected(),
     })))
+}
+
+// --- Admin: Manual Golden Ticket Checklist ---
+
+#[derive(Deserialize)]
+pub(crate) struct SetGoldenTicketReq {
+    golden_ticket: bool,
+}
+
+fn golden_audit_action(enabled: bool) -> &'static str {
+    if enabled {
+        "GOLDEN_TICKET_GRANT"
+    } else {
+        "GOLDEN_TICKET_REVOKE"
+    }
+}
+
+pub(crate) async fn admin_set_golden_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetGoldenTicketReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+
+    let row = if body.golden_ticket {
+        sqlx::query(
+            "UPDATE residents \
+             SET golden_ticket = TRUE, golden_ticket_at = NOW(), golden_ticket_by = $1 \
+             WHERE id = $2 \
+             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by",
+        )
+        .bind(&session.username)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE residents \
+             SET golden_ticket = FALSE, golden_ticket_at = NULL, golden_ticket_by = NULL \
+             WHERE id = $1 \
+             RETURNING id, golden_ticket, golden_ticket_at, golden_ticket_by",
+        )
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+    }
+    .map_err(|e| {
+        error!("admin set golden ticket db error: {}", e);
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal memperbarui status Golden Ticket",
+        )
+    })?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    };
+
+    let golden_ticket: bool = row.get("golden_ticket");
+    let golden_ticket_at: Option<DateTime<Utc>> = row.get("golden_ticket_at");
+    let golden_ticket_by: Option<String> = row.get("golden_ticket_by");
+
+    write_audit_log(
+        &state.db,
+        &session,
+        golden_audit_action(golden_ticket),
+        "warga",
+        &id.to_string(),
+        Some(format!("golden_ticket={golden_ticket}")),
+    )
+    .await;
+
+    emit_event(&state, "golden_ticket_updated");
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "id": id,
+        "golden_ticket": golden_ticket,
+        "golden_ticket_at": golden_ticket_at,
+        "golden_ticket_by": golden_ticket_by,
+    })))
+}
+
+pub(crate) async fn admin_golden_overview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT id, kind, age_years, qr_token, nik_enc, nama_enc, \
+                golden_ticket, golden_ticket_at, golden_ticket_by \
+         FROM residents \
+         WHERE golden_ticket = TRUE \
+         ORDER BY golden_ticket_at DESC NULLS LAST",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin golden overview db error: {}", e);
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal memuat daftar penerima Golden Ticket",
+        )
+    })?;
+
+    let mut total_dewasa: i64 = 0;
+    let mut total_anak: i64 = 0;
+    let mut items = Vec::with_capacity(rows.len());
+
+    for r in rows {
+        let id: Uuid = r.get("id");
+        let kind: String = r.get("kind");
+        if kind == "anak" {
+            total_anak += 1;
+        } else {
+            total_dewasa += 1;
+        }
+        let age_years: Option<i16> = r.get("age_years");
+        let qr_token: Option<String> = r.get("qr_token");
+        let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
+        let nama_enc: Vec<u8> = r.get("nama_enc");
+        let nik = nik_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let golden_ticket_at: Option<DateTime<Utc>> = r.get("golden_ticket_at");
+        let golden_ticket_by: Option<String> = r.get("golden_ticket_by");
+
+        items.push(serde_json::json!({
+            "id": id,
+            "kind": kind,
+            "age_years": age_years,
+            "qr_token": qr_token,
+            "nik": nik,
+            "nama": nama,
+            "golden_ticket": true,
+            "golden_ticket_at": golden_ticket_at,
+            "golden_ticket_by": golden_ticket_by,
+        }));
+    }
+
+    let total_golden = total_dewasa + total_anak;
+
+    Ok(Json(serde_json::json!({
+        "total_golden": total_golden,
+        "total_dewasa": total_dewasa,
+        "total_anak": total_anak,
+        "items": items,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_golden_audit_action() {
+        assert_eq!(golden_audit_action(true), "GOLDEN_TICKET_GRANT");
+        assert_eq!(golden_audit_action(false), "GOLDEN_TICKET_REVOKE");
+    }
+
+    #[test]
+    fn test_mask_name() {
+        assert_eq!(mask_name("Budi Santoso"), "B*** S****");
+        assert_eq!(mask_name("A"), "A");
+    }
 }

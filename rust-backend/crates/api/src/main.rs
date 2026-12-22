@@ -1,5 +1,4 @@
 mod admin;
-mod booth;
 mod face;
 
 use std::{
@@ -195,10 +194,6 @@ pub(crate) struct PetugasSession {
     pub(crate) username: String,
     pub(crate) nama: String,
     pub(crate) role: String,
-    #[serde(default)]
-    pub(crate) booth_id: Option<Uuid>,
-    #[serde(default)]
-    pub(crate) booth_nama: Option<String>,
 }
 
 pub(crate) async fn require_petugas(
@@ -979,8 +974,6 @@ async fn petugas_login(
         username: row.get("username"),
         nama: row.get("nama"),
         role: row.get("role"),
-        booth_id: None,
-        booth_nama: None,
     };
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let sess_json = serde_json::to_string(&session)
@@ -1043,8 +1036,8 @@ async fn lookup_warga_inner(
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
-                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE id = $1 OR qr_token = $2",
         )
         .bind(uuid_val)
@@ -1055,8 +1048,8 @@ async fn lookup_warga_inner(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
-                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
         )
         .bind(&nik_hash)
@@ -1064,8 +1057,8 @@ async fn lookup_warga_inner(
         .await
     } else {
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, ktp_enc, face_embedding, \
-                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, created_at \
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+                    edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE qr_token = $1",
         )
         .bind(key)
@@ -1090,6 +1083,7 @@ async fn lookup_warga_inner(
     let nama_enc: Vec<u8> = row.get("nama_enc");
     let payload_enc: Vec<u8> = row.get("payload_enc");
     let face_enc: Option<Vec<u8>> = row.get("face_enc");
+    let face_thumb_enc: Option<Vec<u8>> = row.get("face_thumb_enc");
     let ktp_enc: Option<Vec<u8>> = row.get("ktp_enc");
     let face_emb_bytes: Option<Vec<u8>> = row.get("face_embedding");
     let edited_after_ocr: bool = row.get("edited_after_ocr");
@@ -1099,6 +1093,9 @@ async fn lookup_warga_inner(
     let is_banned: bool = row.get("is_banned");
     let ban_reason: Option<String> = row.get("ban_reason");
     let banned_at: Option<DateTime<Utc>> = row.get("banned_at");
+    let golden_ticket: bool = row.get("golden_ticket");
+    let golden_ticket_at: Option<DateTime<Utc>> = row.get("golden_ticket_at");
+    let golden_ticket_by: Option<String> = row.get("golden_ticket_by");
     let created_at: DateTime<Utc> = row.get("created_at");
 
     let nik: String = nik_enc
@@ -1119,6 +1116,9 @@ async fn lookup_warga_inner(
         serde_json::from_slice(&payload_raw).unwrap_or_else(|_| serde_json::json!({}));
 
     let face_photo: Option<String> = face_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let thumbnail_url: Option<String> = face_thumb_enc
         .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
         .and_then(|b| String::from_utf8(b).ok());
     let ktp_photo: Option<String> = ktp_enc
@@ -1304,10 +1304,15 @@ async fn lookup_warga_inner(
         "id": warga_id,
         "kind": kind,
         "age_years": age_years,
+        "usia": age_years,
         "guardian_name": guardian_name,
         "qr_token": qr_token,
         "nik": nik,
         "nama": nama,
+        "thumbnail_url": thumbnail_url,
+        "golden_ticket": golden_ticket,
+        "golden_ticket_at": golden_ticket_at,
+        "golden_ticket_by": golden_ticket_by,
         "biodata": extra,
         "face_photo": face_photo,
         "ktp_photo": ktp_photo,
@@ -1945,76 +1950,19 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     .execute(db)
     .await;
 
-    // 008_booth_golden.sql schema updates (idempotent)
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS booths ( \
-           id UUID PRIMARY KEY, \
-           kode TEXT NOT NULL UNIQUE, \
-           nama TEXT NOT NULL, \
-           aktif BOOLEAN NOT NULL DEFAULT TRUE, \
-           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
-         )",
-    )
-    .execute(db)
-    .await?;
-
-    let _ = sqlx::query(
-        "ALTER TABLE petugas ADD COLUMN IF NOT EXISTS booth_id UUID REFERENCES booths(id) ON DELETE SET NULL",
-    )
-    .execute(db)
-    .await;
-
+    // 008_golden_ticket.sql schema updates (idempotent manual checklist, no booth/gacha)
     sqlx::query(
         "ALTER TABLE residents \
-         ADD COLUMN IF NOT EXISTS golden_status TEXT NOT NULL DEFAULT 'belum_dicek', \
-         ADD COLUMN IF NOT EXISTS golden_assigned_at TIMESTAMPTZ, \
-         ADD COLUMN IF NOT EXISTS golden_redeemed_at TIMESTAMPTZ, \
-         ADD COLUMN IF NOT EXISTS golden_redeemed_booth_id UUID REFERENCES booths(id) ON DELETE SET NULL, \
-         ADD COLUMN IF NOT EXISTS golden_redeemed_by UUID REFERENCES petugas(id) ON DELETE SET NULL",
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS settings ( \
-           key TEXT PRIMARY KEY, \
-           value TEXT NOT NULL, \
-           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
-         )",
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        "INSERT INTO settings (key, value) VALUES \
-         ('golden_probability', '0.05'), \
-         ('golden_quota', '100'), \
-         ('golden_given', '0') \
-         ON CONFLICT (key) DO NOTHING",
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS booth_scans ( \
-           id UUID PRIMARY KEY, \
-           resident_id UUID NOT NULL REFERENCES residents(id) ON DELETE CASCADE, \
-           booth_id UUID REFERENCES booths(id) ON DELETE SET NULL, \
-           petugas_id UUID REFERENCES petugas(id) ON DELETE SET NULL, \
-           result TEXT NOT NULL, \
-           at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
-         )",
+         ADD COLUMN IF NOT EXISTS golden_ticket BOOLEAN NOT NULL DEFAULT FALSE, \
+         ADD COLUMN IF NOT EXISTS golden_ticket_at TIMESTAMPTZ NULL, \
+         ADD COLUMN IF NOT EXISTS golden_ticket_by TEXT NULL",
     )
     .execute(db)
     .await?;
 
     let _ = sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_residents_golden_status ON residents (golden_status)",
-    )
-    .execute(db)
-    .await;
-    let _ = sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_booth_scans_resident_id ON booth_scans (resident_id, at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_residents_golden_ticket \
+         ON residents (id) WHERE golden_ticket = TRUE",
     )
     .execute(db)
     .await;
@@ -2277,15 +2225,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/warga/:id/unban", post(petugas_unban_warga))
         .route("/api/v1/petugas/kunjungan", post(petugas_create_kunjungan))
         .route("/api/v1/events/stream", get(stream_events))
-        .route("/api/v1/booths", get(booth::list_active_booths))
-        .route("/api/v1/petugas/booth", post(booth::select_petugas_booth))
-        .route("/api/v1/booth/scan", post(booth::booth_scan))
-        .route("/api/v1/booth/redeem", post(booth::booth_redeem))
-        .route("/api/v1/admin/golden", get(booth::admin_golden_overview))
-        .route("/api/v1/admin/golden/settings", put(booth::admin_golden_update_settings))
-        .route("/api/v1/admin/golden/:id/set", post(booth::admin_golden_set_manual))
-        .route("/api/v1/admin/booths", get(booth::admin_list_booths).post(booth::admin_create_booth))
-        .route("/api/v1/admin/booths/:id", put(booth::admin_update_booth).delete(booth::admin_delete_booth))
+        .route("/api/v1/admin/golden", get(admin::admin_golden_overview))
+        .route("/api/v1/admin/warga/:id/golden", put(admin::admin_set_golden_ticket))
         .route("/api/v1/admin/stats", get(admin::admin_stats))
         .route("/api/v1/admin/undian", get(admin::admin_undian_list))
         .route("/api/v1/admin/undian/draw", post(admin::admin_undian_draw))
