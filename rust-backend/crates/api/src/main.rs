@@ -1,4 +1,5 @@
 mod admin;
+mod booth;
 mod face;
 
 use std::{
@@ -181,6 +182,10 @@ pub(crate) struct PetugasSession {
     pub(crate) username: String,
     pub(crate) nama: String,
     pub(crate) role: String,
+    #[serde(default)]
+    pub(crate) booth_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) booth_nama: Option<String>,
 }
 
 pub(crate) async fn require_petugas(
@@ -914,6 +919,8 @@ async fn petugas_login(
         username: row.get("username"),
         nama: row.get("nama"),
         role: row.get("role"),
+        booth_id: None,
+        booth_nama: None,
     };
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let sess_json = serde_json::to_string(&session)
@@ -1853,6 +1860,80 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     .execute(db)
     .await;
 
+    // 008_booth_golden.sql schema updates (idempotent)
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS booths ( \
+           id UUID PRIMARY KEY, \
+           kode TEXT NOT NULL UNIQUE, \
+           nama TEXT NOT NULL, \
+           aktif BOOLEAN NOT NULL DEFAULT TRUE, \
+           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+         )",
+    )
+    .execute(db)
+    .await?;
+
+    let _ = sqlx::query(
+        "ALTER TABLE petugas ADD COLUMN IF NOT EXISTS booth_id UUID REFERENCES booths(id) ON DELETE SET NULL",
+    )
+    .execute(db)
+    .await;
+
+    sqlx::query(
+        "ALTER TABLE residents \
+         ADD COLUMN IF NOT EXISTS golden_status TEXT NOT NULL DEFAULT 'belum_dicek', \
+         ADD COLUMN IF NOT EXISTS golden_assigned_at TIMESTAMPTZ, \
+         ADD COLUMN IF NOT EXISTS golden_redeemed_at TIMESTAMPTZ, \
+         ADD COLUMN IF NOT EXISTS golden_redeemed_booth_id UUID REFERENCES booths(id) ON DELETE SET NULL, \
+         ADD COLUMN IF NOT EXISTS golden_redeemed_by UUID REFERENCES petugas(id) ON DELETE SET NULL",
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS settings ( \
+           key TEXT PRIMARY KEY, \
+           value TEXT NOT NULL, \
+           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+         )",
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES \
+         ('golden_probability', '0.05'), \
+         ('golden_quota', '100'), \
+         ('golden_given', '0') \
+         ON CONFLICT (key) DO NOTHING",
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS booth_scans ( \
+           id UUID PRIMARY KEY, \
+           resident_id UUID NOT NULL REFERENCES residents(id) ON DELETE CASCADE, \
+           booth_id UUID REFERENCES booths(id) ON DELETE SET NULL, \
+           petugas_id UUID REFERENCES petugas(id) ON DELETE SET NULL, \
+           result TEXT NOT NULL, \
+           at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+         )",
+    )
+    .execute(db)
+    .await?;
+
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_residents_golden_status ON residents (golden_status)",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_booth_scans_resident_id ON booth_scans (resident_id, at DESC)",
+    )
+    .execute(db)
+    .await;
+
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())
         .trim()
@@ -2073,6 +2154,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/warga/:id/unban", post(petugas_unban_warga))
         .route("/api/v1/petugas/kunjungan", post(petugas_create_kunjungan))
         .route("/api/v1/events/stream", get(stream_events))
+        .route("/api/v1/booths", get(booth::list_active_booths))
+        .route("/api/v1/petugas/booth", post(booth::select_petugas_booth))
+        .route("/api/v1/booth/scan", post(booth::booth_scan))
+        .route("/api/v1/booth/redeem", post(booth::booth_redeem))
+        .route("/api/v1/admin/golden", get(booth::admin_golden_overview))
+        .route("/api/v1/admin/golden/settings", put(booth::admin_golden_update_settings))
+        .route("/api/v1/admin/golden/:id/set", post(booth::admin_golden_set_manual))
+        .route("/api/v1/admin/booths", get(booth::admin_list_booths).post(booth::admin_create_booth))
+        .route("/api/v1/admin/booths/:id", put(booth::admin_update_booth).delete(booth::admin_delete_booth))
         .route("/api/v1/admin/stats", get(admin::admin_stats))
         .route("/api/v1/admin/undian", get(admin::admin_undian_list))
         .route("/api/v1/admin/undian/draw", post(admin::admin_undian_draw))

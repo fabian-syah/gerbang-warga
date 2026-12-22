@@ -5,20 +5,26 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   adminBanWarga,
+  adminCreateBooth,
   adminCreatePetugas,
+  adminDeleteBooth,
   adminDeleteLog,
   adminDeletePetugas,
   adminDeleteUndianWinner,
   adminDeleteWarga,
   adminDrawUndian,
+  adminGetGolden,
   adminGetUndian,
   adminListAuditLogs,
   adminListBans,
+  adminListBooths,
   adminListLogs,
   adminListPetugas,
   adminListWarga,
   adminResetUndian,
+  adminSetGoldenManual,
   adminUnbanWarga,
+  adminUpdateGoldenSettings,
   adminUpdatePetugas,
   adminUpdateWarga,
   clearPetugasToken,
@@ -31,17 +37,19 @@ import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { downloadQrPng } from "@/lib/qr";
 import type {
   AdminBanItem,
+  AdminGoldenOverview,
   AdminLogItem,
   AdminPetugasItem,
   AdminStats,
   AdminUndianResponse,
   AdminWargaItem,
   AuditLogItem,
+  BoothItem,
   PetugasSession,
   UndianPemenangItem,
 } from "@/types/ocr";
 
-type Tab = "ringkasan" | "warga" | "petugas" | "bans" | "logs" | "undian" | "audit";
+type Tab = "ringkasan" | "warga" | "petugas" | "bans" | "logs" | "undian" | "golden" | "audit";
 
 function formatTanggalIndo(iso: string | null): string {
   if (!iso) return "-";
@@ -71,6 +79,7 @@ export default function AdminDashboardPage() {
   const [wargaItems, setWargaItems] = useState<AdminWargaItem[]>([]);
   const [wargaQuery, setWargaQuery] = useState("");
   const [wargaBanFilter, setWargaBanFilter] = useState<"all" | "banned" | "active">("all");
+  const [wargaKindFilter, setWargaKindFilter] = useState<"all" | "dewasa" | "anak">("all");
   const [petugasItems, setPetugasItems] = useState<AdminPetugasItem[]>([]);
   const [banItems, setBanItems] = useState<AdminBanItem[]>([]);
   const [logItems, setLogItems] = useState<AdminLogItem[]>([]);
@@ -86,6 +95,14 @@ export default function AdminDashboardPage() {
   const [drawPreview, setDrawPreview] = useState<{ nomor_undian: string; nama: string } | null>(null);
   const [lastWinner, setLastWinner] = useState<UndianPemenangItem | null>(null);
   const rollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Golden ticket & booth state
+  const [goldenData, setGoldenData] = useState<AdminGoldenOverview | null>(null);
+  const [goldenProbInput, setGoldenProbInput] = useState("0.05");
+  const [goldenQuotaInput, setGoldenQuotaInput] = useState("100");
+  const [boothItems, setBoothItems] = useState<BoothItem[]>([]);
+  const [newBoothKode, setNewBoothKode] = useState("");
+  const [newBoothNama, setNewBoothNama] = useState("");
 
   // Modals
   const [petugasModal, setPetugasModal] = useState<{
@@ -146,6 +163,7 @@ export default function AdminDashboardPage() {
           const data = await adminListWarga(authToken, {
             q: wargaQuery,
             banned: bannedParam,
+            kind: wargaKindFilter,
           });
           setWargaItems(data.items);
         } else if (activeTab === "petugas") {
@@ -158,6 +176,15 @@ export default function AdminDashboardPage() {
           );
         } else if (activeTab === "undian") {
           setUndianData(await adminGetUndian(authToken));
+        } else if (activeTab === "golden") {
+          const [g, b] = await Promise.all([
+            adminGetGolden(authToken),
+            adminListBooths(authToken),
+          ]);
+          setGoldenData(g);
+          setGoldenProbInput(String(g.golden_probability));
+          setGoldenQuotaInput(String(g.golden_quota));
+          setBoothItems(b);
         } else if (activeTab === "audit") {
           setAuditItems(await adminListAuditLogs(authToken));
         }
@@ -165,7 +192,7 @@ export default function AdminDashboardPage() {
         setErrorMsg(err instanceof Error ? err.message : "Gagal memuat data.");
       }
     },
-    [wargaQuery, wargaBanFilter, logStatus, logDate]
+    [wargaQuery, wargaBanFilter, wargaKindFilter, logStatus, logDate]
   );
 
   useEffect(() => {
@@ -378,6 +405,12 @@ export default function AdminDashboardPage() {
             </div>
             <div className="flex flex-wrap gap-3">
               <Link
+                href="/booth"
+                className="inline-flex min-h-[48px] items-center justify-center rounded-lg border-2 border-[#111111] bg-[#FFC700] px-4 py-2 text-base font-bold text-[#111111]"
+              >
+                Mode Booth
+              </Link>
+              <Link
                 href="/petugas"
                 className="inline-flex min-h-[48px] items-center justify-center rounded-lg border border-[#2563EB] bg-white px-4 py-2 text-base font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
               >
@@ -402,6 +435,7 @@ export default function AdminDashboardPage() {
                 ["bans", "Daftar Ban"],
                 ["logs", "Log Kunjungan"],
                 ["undian", "Undian"],
+                ["golden", "Golden Ticket"],
                 ["audit", "Audit Log"],
               ] as [Tab, string][]
             ).map(([key, label]) => (
@@ -438,8 +472,10 @@ export default function AdminDashboardPage() {
 
         {/* TAB 1: RINGKASAN */}
         {tab === "ringkasan" && (
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <StatCard label="Total Warga" value={stats?.total_warga ?? 0} />
+            <StatCard label="Warga Dewasa (KTP)" value={stats?.total_dewasa ?? 0} />
+            <StatCard label="Warga Anak" value={stats?.total_anak ?? 0} />
             <StatCard label="Kunjungan Hari Ini" value={stats?.kunjungan_hari_ini ?? 0} />
             <StatCard label="Total Warga Di-ban" value={stats?.total_banned ?? 0} danger />
             <StatCard label="Total Petugas" value={stats?.total_petugas ?? 0} />
@@ -457,6 +493,17 @@ export default function AdminDashboardPage() {
                 placeholder="Cari Nama atau NIK..."
                 className="min-h-[48px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base text-[#0F172A]"
               />
+              <select
+                value={wargaKindFilter}
+                onChange={(e) =>
+                  setWargaKindFilter(e.target.value as "all" | "dewasa" | "anak")
+                }
+                className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-base text-[#0F172A]"
+              >
+                <option value="all">Semua Kategori</option>
+                <option value="dewasa">Dewasa (KTP)</option>
+                <option value="anak">Anak</option>
+              </select>
               <select
                 value={wargaBanFilter}
                 onChange={(e) =>
@@ -482,13 +529,24 @@ export default function AdminDashboardPage() {
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-lg font-bold text-[#0F172A]">{w.nama}</p>
+                        <span
+                          className={`rounded px-2 py-0.5 text-xs font-bold uppercase ${
+                            w.kind === "anak"
+                              ? "bg-[#4D7CFF] text-white"
+                              : "bg-[#E2E8F0] text-[#0F172A]"
+                          }`}
+                        >
+                          {w.kind === "anak" ? `Anak${w.age_years ? ` (${w.age_years} th)` : ""}` : "Dewasa"}
+                        </span>
                         {w.is_banned && (
                           <span className="rounded bg-[#DC2626] px-2 py-0.5 text-xs font-bold text-white">
                             DI-BAN
                           </span>
                         )}
                       </div>
-                      <p className="font-mono text-base text-[#475569]">{w.nik}</p>
+                      <p className="font-mono text-base text-[#475569]">
+                        {w.nik || (w.kind === "anak" ? "Tanpa NIK (Anak)" : "-")}
+                      </p>
                       {w.is_banned && w.ban_reason && (
                         <p className="text-sm text-[#991B1B]">Alasan: {w.ban_reason}</p>
                       )}
@@ -503,6 +561,21 @@ export default function AdminDashboardPage() {
                           Download QR
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!token) return;
+                          try {
+                            await adminSetGoldenManual(token, w.id, "grant");
+                            setSuccessMsg(`Golden ticket diberikan manual kepada ${w.nama}.`);
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : "Gagal memberi golden.");
+                          }
+                        }}
+                        className="min-h-[44px] rounded-lg border border-[#111111] bg-[#FFC700] px-3 text-sm font-bold text-[#111111]"
+                      >
+                        Beri Golden
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
@@ -971,6 +1044,214 @@ export default function AdminDashboardPage() {
                   </div>
                 );
               })()}
+            </div>
+          </section>
+        )}
+        {/* TAB: GOLDEN TICKET & BOOTH */}
+        {tab === "golden" && (
+          <section className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+              <div className="rounded-xl border border-[#CBD5E1] bg-white p-5">
+                <p className="text-sm font-medium text-[#475569]">Kuota Total</p>
+                <p className="mt-1 font-mono text-3xl font-bold text-[#0F172A]">
+                  {goldenData?.golden_quota ?? 0}
+                </p>
+              </div>
+              <div className="rounded-xl border-2 border-[#111111] bg-[#FFC700] p-5">
+                <p className="text-sm font-bold text-[#111111]">Diberikan</p>
+                <p className="mt-1 font-mono text-3xl font-extrabold text-[#111111]">
+                  {goldenData?.golden_given ?? 0}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#6EE7B7] bg-[#ECFDF5] p-5">
+                <p className="text-sm font-medium text-[#065F46]">Sudah Ditukar</p>
+                <p className="mt-1 font-mono text-3xl font-bold text-[#065F46]">
+                  {goldenData?.golden_redeemed ?? 0}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#93C5FD] bg-[#EFF6FF] p-5">
+                <p className="text-sm font-medium text-[#1E3A8A]">Sisa Kuota</p>
+                <p className="mt-1 font-mono text-3xl font-bold text-[#1E3A8A]">
+                  {goldenData?.golden_remaining ?? 0}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+              <h2 className="text-xl font-semibold text-[#0F172A]">Pengaturan Peluang & Kuota</h2>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!token) return;
+                  setErrorMsg(null);
+                  setSuccessMsg(null);
+                  try {
+                    const p = Number.parseFloat(goldenProbInput);
+                    const q = Number.parseInt(goldenQuotaInput, 10);
+                    await adminUpdateGoldenSettings(token, p, q);
+                    setSuccessMsg("Pengaturan Golden Ticket berhasil disimpan.");
+                    await loadTabData("golden", token);
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : "Gagal menyimpan pengaturan.");
+                  }
+                }}
+                className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
+              >
+                <div>
+                  <label className="block text-sm font-semibold text-[#0F172A]">
+                    Peluang (0–1, mis. 0.05 = 5%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="1"
+                    value={goldenProbInput}
+                    onChange={(e) => setGoldenProbInput(e.target.value)}
+                    className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 font-mono text-base text-[#0F172A]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-[#0F172A]">
+                    Kuota Total Golden Ticket
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={goldenQuotaInput}
+                    onChange={(e) => setGoldenQuotaInput(e.target.value)}
+                    className="mt-1 min-h-[48px] w-full rounded-lg border border-[#CBD5E1] bg-white px-3 font-mono text-base text-[#0F172A]"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    className="min-h-[48px] w-full rounded-lg bg-[#059669] px-5 text-base font-semibold text-white hover:bg-[#047857]"
+                  >
+                    Simpan Pengaturan
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+              <h2 className="text-xl font-semibold text-[#0F172A]">Daftar Booth</h2>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!token || !newBoothKode.trim() || !newBoothNama.trim()) return;
+                  try {
+                    await adminCreateBooth(token, {
+                      kode: newBoothKode.trim(),
+                      nama: newBoothNama.trim(),
+                      aktif: true,
+                    });
+                    setNewBoothKode("");
+                    setNewBoothNama("");
+                    setSuccessMsg("Booth berhasil ditambahkan.");
+                    await loadTabData("golden", token);
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : "Gagal menambah booth.");
+                  }
+                }}
+                className="mt-4 flex flex-col gap-3 sm:flex-row"
+              >
+                <input
+                  type="text"
+                  value={newBoothKode}
+                  onChange={(e) => setNewBoothKode(e.target.value)}
+                  placeholder="Kode (mis. B1)"
+                  className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-3 font-mono text-base text-[#0F172A] sm:w-40"
+                />
+                <input
+                  type="text"
+                  value={newBoothNama}
+                  onChange={(e) => setNewBoothNama(e.target.value)}
+                  placeholder="Nama booth (mis. Booth Utara)"
+                  className="min-h-[48px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-3 text-base text-[#0F172A]"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[48px] rounded-lg bg-[#2563EB] px-5 text-base font-semibold text-white hover:bg-[#1D4ED8]"
+                >
+                  Tambah Booth
+                </button>
+              </form>
+
+              <div className="mt-4 space-y-2">
+                {boothItems.length === 0 ? (
+                  <p className="text-sm text-[#475569]">Belum ada booth terdaftar.</p>
+                ) : (
+                  boothItems.map((b) => (
+                    <div
+                      key={b.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-4 py-3"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-[#0F172A]">{b.kode}</span>
+                        <span className="mx-2 text-[#94A3B8]">—</span>
+                        <span className="font-medium text-[#0F172A]">{b.nama}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!token) return;
+                          await adminDeleteBooth(token, b.id);
+                          await loadTabData("golden", token);
+                        }}
+                        className="min-h-[38px] rounded-lg border border-[#FCA5A5] bg-white px-3 text-sm font-semibold text-[#DC2626]"
+                      >
+                        Hapus
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 sm:p-6">
+              <h2 className="text-xl font-semibold text-[#0F172A]">Pemegang Golden Ticket</h2>
+              {(goldenData?.items.length ?? 0) === 0 ? (
+                <p className="py-6 text-center text-base text-[#475569]">
+                  Belum ada warga yang mendapatkan Golden Ticket.
+                </p>
+              ) : (
+                <div className="mt-4 space-y-2">
+                  {goldenData?.items.map((g) => (
+                    <div
+                      key={g.id}
+                      className="flex flex-col gap-2 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-4 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <p className="font-bold text-[#0F172A]">
+                          {g.nama}{" "}
+                          <span className="ml-1 rounded bg-[#E2E8F0] px-2 py-0.5 text-xs uppercase text-[#0F172A]">
+                            {g.kind}
+                          </span>
+                        </p>
+                        <p className="font-mono text-xs text-[#475569]">
+                          {g.qr_token} ·{" "}
+                          {g.redeemed_at
+                            ? `Ditukar ${formatTanggalIndo(g.redeemed_at)}${g.redeemed_booth ? ` di ${g.redeemed_booth}` : ""}`
+                            : "Belum ditukar"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!token) return;
+                          await adminSetGoldenManual(token, g.id, "revoke");
+                          setSuccessMsg(`Golden ticket dicabut dari ${g.nama}.`);
+                          await loadTabData("golden", token);
+                        }}
+                        className="min-h-[40px] w-fit rounded-lg border border-[#FCA5A5] bg-white px-3 text-sm font-semibold text-[#DC2626]"
+                      >
+                        Cabut Golden
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         )}
