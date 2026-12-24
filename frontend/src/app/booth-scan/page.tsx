@@ -10,6 +10,7 @@ import {
   petugasLogout,
 } from "@/lib/api";
 import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
+import { useUsbQrScanner } from "@/hooks/useUsbQrScanner";
 import type { BoothLookupResponse, PetugasSession } from "@/types/ocr";
 
 const QrScannerPanel = dynamic(
@@ -157,6 +158,11 @@ export default function BoothScanPage() {
     }
     router.replace(loginPath());
   }
+
+  useUsbQrScanner({
+    enabled: Boolean(session) && !busy && !saving,
+    onScan: (code) => void handleScan(code),
+  });
 
   if (loadingAuth) {
     return (
@@ -449,6 +455,9 @@ export default function BoothScanPage() {
           </section>
         ) : (
           <section className="nb-card bg-white p-4">
+            <p className="mb-3 text-sm font-bold text-[#475569]">
+              Bisa langsung tembak dengan <strong>Scanner 2D USB</strong> (otomatis terbaca), pakai kamera, atau ketik kode tiket.
+            </p>
             <QrScannerPanel onScan={(code) => void handleScan(code)} />
 
             <form
@@ -460,9 +469,10 @@ export default function BoothScanPage() {
             >
               <input
                 type="text"
+                autoFocus
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
-                placeholder="Atau ketik kode tiket GW-..."
+                placeholder="Scan dengan Scanner USB / ketik kode tiket GW-..."
                 className="nb-input flex-1 px-3 font-mono text-base font-bold"
               />
               <button

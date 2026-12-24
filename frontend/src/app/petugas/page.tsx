@@ -19,6 +19,7 @@ import {
   verifyWargaFace,
 } from "@/lib/api";
 import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
+import { useUsbQrScanner } from "@/hooks/useUsbQrScanner";
 import { LiveFaceCamera } from "@/components/LiveFaceCamera";
 const QrScannerPanel = dynamic(
   () => import("@/components/QrScannerPanel").then((m) => m.QrScannerPanel),
@@ -300,6 +301,18 @@ function PetugasDashboardContent() {
     router.replace("/petugas/login");
   }
 
+  useUsbQrScanner({
+    enabled:
+      Boolean(session) &&
+      activeTab === "scan" &&
+      !busy &&
+      !showBanPopup &&
+      !showBanFormModal &&
+      !showVerifyModal &&
+      !lightboxImg,
+    onScan: (code) => void handleLookup(code),
+  });
+
   if (loadingAuth) {
     return (
       <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-12 text-center text-base text-[#475569]">
@@ -438,7 +451,7 @@ function PetugasDashboardContent() {
               Scan QR / Cari Warga via NIK
             </h2>
             <p className="mt-1 text-base text-[#475569]">
-              Arahkan kamera belakang ke kode QR warga, atau cari menggunakan 16 digit NIK / kode tiket.
+              Bisa langsung tembak dengan <strong>Scanner 2D USB</strong> (otomatis terbaca tanpa klik kotak), arahkan kamera ke QR, atau ketik 16 digit NIK / kode tiket.
             </p>
 
             <div className="mt-4 space-y-4">
@@ -453,9 +466,10 @@ function PetugasDashboardContent() {
               >
                 <input
                   type="text"
+                  autoFocus
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
-                  placeholder="Masukkan 16 digit NIK atau kode tiket (GW-...)"
+                  placeholder="Scan dengan Scanner USB / ketik NIK atau kode tiket (GW-...)"
                   className="min-h-[48px] flex-1 rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
                 />
                 <button
@@ -959,6 +973,9 @@ function PetugasDashboardContent() {
                       <div>
                         <p className="text-base font-medium text-[#111111]">
                           {formatTanggalIndo(item.waktu_masuk)}
+                        </p>
+                        <p className="text-sm font-medium text-[#475569]">
+                          Petugas: <span className="font-semibold text-[#111111]">{item.petugas_nama || "-"}</span>
                         </p>
                         {item.nomor_undian && (
                           <p className="font-mono text-sm font-semibold text-[#111111]">
