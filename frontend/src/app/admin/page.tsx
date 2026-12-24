@@ -124,6 +124,8 @@ export default function AdminDashboardPage() {
     null
   );
 
+  const [wargaDetailModal, setWargaDetailModal] = useState<AdminWargaItem | null>(null);
+
   useEffect(() => {
     setToken("cookie");
     getPetugasMe()
@@ -544,6 +546,13 @@ export default function AdminDashboardPage() {
                       )}
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setWargaDetailModal(w)}
+                        className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-[#4D7CFF] px-3 text-sm font-bold text-white"
+                      >
+                        Detail
+                      </button>
                       {w.qr_token && (
                         <button
                           type="button"
@@ -1352,6 +1361,241 @@ export default function AdminDashboardPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Modal Detail Biodata Warga */}
+      {wargaDetailModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/60 p-4"
+          onClick={() => setWargaDetailModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detail biodata ${wargaDetailModal.nama}`}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl overflow-hidden rounded-[12px] border-[3px] border-[#111111] bg-white shadow-[6px_6px_0_#111111]"
+          >
+            <div className="flex items-start justify-between gap-3 border-b-[3px] border-[#111111] bg-[#FFF6E0] px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-xl font-extrabold text-[#111111]">
+                    {wargaDetailModal.nama}
+                  </h2>
+                  <span
+                    className={`rounded border-2 border-[#111111] px-2 py-0.5 text-xs font-extrabold uppercase ${
+                      wargaDetailModal.kind === "anak"
+                        ? "bg-[#4D7CFF] text-white"
+                        : "bg-[#2FD27A] text-[#111111]"
+                    }`}
+                  >
+                    {wargaDetailModal.kind === "anak" ? "Anak" : "Dewasa"}
+                  </span>
+                  {wargaDetailModal.golden_ticket && (
+                    <span className="rounded border-2 border-[#111111] bg-[#FFC700] px-2 py-0.5 text-xs font-extrabold uppercase text-[#111111]">
+                      Golden Ticket
+                    </span>
+                  )}
+                  {wargaDetailModal.is_banned && (
+                    <span className="rounded border-2 border-[#111111] bg-[#FF4D4D] px-2 py-0.5 text-xs font-extrabold uppercase text-white">
+                      Diblokir
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-[#475569]">
+                  {wargaDetailModal.nik ||
+                    (wargaDetailModal.kind === "anak" ? "Tanpa NIK (Anak)" : "-")}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWargaDetailModal(null)}
+                className="min-h-[40px] shrink-0 rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-sm font-bold text-[#111111] hover:bg-[#F1F5F9]"
+              >
+                Tutup
+              </button>
+            </div>
+
+            <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5">
+              {wargaDetailModal.kind === "anak" ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {[
+                    { label: "Kategori", value: "Anak (Tanpa KTP / NIK)" },
+                    {
+                      label: "Usia",
+                      value:
+                        wargaDetailModal.age_years != null
+                          ? `${wargaDetailModal.age_years} tahun`
+                          : "-",
+                    },
+                    {
+                      label: "Orang Tua / Wali",
+                      value: wargaDetailModal.guardian_name?.trim() || "Tidak diisi",
+                    },
+                    {
+                      label: "Tanggal Daftar",
+                      value: formatTanggalIndo(wargaDetailModal.created_at),
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0]/60 px-3 py-2"
+                    >
+                      <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                        {item.label}
+                      </p>
+                      <p className="mt-0.5 text-base font-semibold text-[#111111]">
+                        {item.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {[
+                    { label: "NIK", value: wargaDetailModal.nik || "-", mono: true },
+                    { label: "Nama Lengkap", value: wargaDetailModal.nama || "-" },
+                    {
+                      label: "Tempat Lahir",
+                      value: wargaDetailModal.biodata.tempat_lahir || "-",
+                    },
+                    {
+                      label: "Tanggal Lahir",
+                      value: wargaDetailModal.biodata.tanggal_lahir || "-",
+                      mono: true,
+                    },
+                    {
+                      label: "Jenis Kelamin",
+                      value: wargaDetailModal.biodata.jenis_kelamin || "-",
+                    },
+                    { label: "Alamat", value: wargaDetailModal.biodata.alamat || "-" },
+                    {
+                      label: "RT / RW",
+                      value: wargaDetailModal.biodata.rt_rw || "-",
+                      mono: true,
+                    },
+                    {
+                      label: "Kel / Desa",
+                      value: wargaDetailModal.biodata.kel_desa || "-",
+                    },
+                    {
+                      label: "Kecamatan",
+                      value: wargaDetailModal.biodata.kecamatan || "-",
+                    },
+                    { label: "Agama", value: wargaDetailModal.biodata.agama || "-" },
+                    {
+                      label: "Status Perkawinan",
+                      value: wargaDetailModal.biodata.status_perkawinan || "-",
+                    },
+                    {
+                      label: "Pekerjaan",
+                      value: wargaDetailModal.biodata.pekerjaan || "-",
+                    },
+                    ...Object.entries(wargaDetailModal.biodata)
+                      .filter(
+                        ([key, val]) =>
+                          Boolean(val) &&
+                          ![
+                            "tempat_lahir",
+                            "tanggal_lahir",
+                            "jenis_kelamin",
+                            "alamat",
+                            "rt_rw",
+                            "kel_desa",
+                            "kecamatan",
+                            "agama",
+                            "status_perkawinan",
+                            "pekerjaan",
+                          ].includes(key)
+                      )
+                      .map(([key, val]) => ({
+                        label: key.replace(/_/g, " "),
+                        value: String(val),
+                      })),
+                    {
+                      label: "Tanggal Daftar",
+                      value: formatTanggalIndo(wargaDetailModal.created_at),
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0]/60 px-3 py-2"
+                    >
+                      <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                        {item.label}
+                      </p>
+                      <p
+                        className={`mt-0.5 break-words text-base font-semibold text-[#111111] ${
+                          item.mono ? "font-mono" : ""
+                        }`}
+                      >
+                        {item.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 border-t-2 border-dashed border-[#111111] pt-4 sm:grid-cols-2">
+                <div className="rounded-[10px] border-[2px] border-[#111111] bg-white px-3 py-2">
+                  <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                    Kode Tiket QR
+                  </p>
+                  <p className="mt-0.5 break-all font-mono text-sm font-bold text-[#111111]">
+                    {wargaDetailModal.qr_token || "-"}
+                  </p>
+                </div>
+                <div className="rounded-[10px] border-[2px] border-[#111111] bg-white px-3 py-2">
+                  <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                    Status Golden Ticket
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-[#111111]">
+                    {wargaDetailModal.golden_ticket
+                      ? `Ya${wargaDetailModal.golden_ticket_by ? ` — oleh ${wargaDetailModal.golden_ticket_by}` : ""}${wargaDetailModal.golden_ticket_at ? ` (${formatTanggalIndo(wargaDetailModal.golden_ticket_at)})` : ""}`
+                      : "Belum mendapat Golden Ticket"}
+                  </p>
+                </div>
+              </div>
+
+              {wargaDetailModal.is_banned && (
+                <div className="rounded-[10px] border-[2px] border-[#111111] bg-[#FEF2F2] px-4 py-3">
+                  <p className="text-sm font-extrabold text-[#991B1B]">
+                    Warga sedang diblokir / ban
+                  </p>
+                  <p className="mt-0.5 text-sm text-[#991B1B]">
+                    Alasan: {wargaDetailModal.ban_reason || "-"}
+                  </p>
+                  {wargaDetailModal.banned_at && (
+                    <p className="mt-0.5 text-xs text-[#991B1B]">
+                      Waktu ban: {formatTanggalIndo(wargaDetailModal.banned_at)}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                {wargaDetailModal.qr_token && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadQrPng(wargaDetailModal.qr_token!, wargaDetailModal.nama)
+                    }
+                    className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-[#FFC700] px-4 text-sm font-bold text-[#111111]"
+                  >
+                    Download QR (PNG)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setWargaDetailModal(null)}
+                  className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-5 text-sm font-bold text-[#111111] hover:bg-[#F1F5F9]"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
