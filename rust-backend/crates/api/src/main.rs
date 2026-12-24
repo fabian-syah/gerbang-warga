@@ -2636,6 +2636,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/admin/petugas", get(admin::admin_list_petugas).post(admin::admin_create_petugas))
         .route("/api/v1/admin/petugas/:id", put(admin::admin_update_petugas).delete(admin::admin_delete_petugas))
         .route("/api/v1/admin/warga", get(admin::admin_list_warga))
+        .route("/api/v1/admin/warga/:id/detail", get(admin::admin_get_warga_detail))
         .route("/api/v1/admin/warga/:id", put(admin::admin_update_warga).delete(admin::admin_delete_warga))
         .route("/api/v1/admin/warga/:id/ban", post(admin::admin_ban_warga))
         .route("/api/v1/admin/warga/:id/unban", post(admin::admin_unban_warga))

@@ -13,6 +13,7 @@ import {
   adminDrawUndian,
   adminGetGolden,
   adminGetUndian,
+  adminGetWargaDetail,
   adminListAuditLogs,
   adminListBans,
   adminListLogs,
@@ -125,6 +126,30 @@ export default function AdminDashboardPage() {
   );
 
   const [wargaDetailModal, setWargaDetailModal] = useState<AdminWargaItem | null>(null);
+  const [detailPhotos, setDetailPhotos] = useState<{
+    loading: boolean;
+    face_photo: string | null;
+    thumbnail_url: string | null;
+    ktp_photo: string | null;
+  }>({ loading: false, face_photo: null, thumbnail_url: null, ktp_photo: null });
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; title: string } | null>(null);
+
+  function openWargaDetail(w: AdminWargaItem) {
+    setWargaDetailModal(w);
+    setDetailPhotos({ loading: true, face_photo: null, thumbnail_url: null, ktp_photo: null });
+    adminGetWargaDetail(w.id)
+      .then((res) => {
+        setDetailPhotos({
+          loading: false,
+          face_photo: res.face_photo,
+          thumbnail_url: res.thumbnail_url,
+          ktp_photo: res.ktp_photo,
+        });
+      })
+      .catch(() => {
+        setDetailPhotos({ loading: false, face_photo: null, thumbnail_url: null, ktp_photo: null });
+      });
+  }
 
   useEffect(() => {
     setToken("cookie");
@@ -548,7 +573,7 @@ export default function AdminDashboardPage() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => setWargaDetailModal(w)}
+                        onClick={() => openWargaDetail(w)}
                         className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-[#4D7CFF] px-3 text-sm font-bold text-white"
                       >
                         Detail
@@ -1418,6 +1443,87 @@ export default function AdminDashboardPage() {
             </div>
 
             <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5">
+              {/* Foto Wajah & Foto KTP */}
+              <div
+                className={`grid grid-cols-1 gap-3 ${
+                  wargaDetailModal.kind === "anak" ? "sm:grid-cols-1" : "sm:grid-cols-2"
+                }`}
+              >
+                <div className="overflow-hidden rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0]/60">
+                  <p className="border-b-2 border-[#111111] bg-[#FFF6E0] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wide text-[#475569]">
+                    Foto Wajah
+                  </p>
+                  {detailPhotos.loading ? (
+                    <div className="flex h-44 items-center justify-center text-sm font-semibold text-[#475569]">
+                      Memuat foto...
+                    </div>
+                  ) : detailPhotos.face_photo || detailPhotos.thumbnail_url ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImg({
+                          src: detailPhotos.face_photo || detailPhotos.thumbnail_url || "",
+                          title: `Foto Wajah — ${wargaDetailModal.nama}`,
+                        })
+                      }
+                      className="block w-full bg-white text-left"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={detailPhotos.face_photo || detailPhotos.thumbnail_url || ""}
+                        alt={`Foto wajah ${wargaDetailModal.nama}`}
+                        className="h-44 w-full object-cover"
+                      />
+                      <span className="block bg-[#F1F5F9] px-2 py-1 text-center text-xs font-semibold text-[#475569]">
+                        Klik perbesar Wajah
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="flex h-44 items-center justify-center text-sm font-semibold text-[#64748B]">
+                      Tidak ada foto wajah
+                    </div>
+                  )}
+                </div>
+
+                {wargaDetailModal.kind !== "anak" && (
+                  <div className="overflow-hidden rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0]/60">
+                    <p className="border-b-2 border-[#111111] bg-[#FFF6E0] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wide text-[#475569]">
+                      Foto KTP
+                    </p>
+                    {detailPhotos.loading ? (
+                      <div className="flex h-44 items-center justify-center text-sm font-semibold text-[#475569]">
+                        Memuat foto...
+                      </div>
+                    ) : detailPhotos.ktp_photo ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxImg({
+                            src: detailPhotos.ktp_photo!,
+                            title: `Foto KTP — ${wargaDetailModal.nama}`,
+                          })
+                        }
+                        className="block w-full bg-white text-left"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={detailPhotos.ktp_photo}
+                          alt={`Foto KTP ${wargaDetailModal.nama}`}
+                          className="h-44 w-full object-cover"
+                        />
+                        <span className="block bg-[#F1F5F9] px-2 py-1 text-center text-xs font-semibold text-[#475569]">
+                          Klik perbesar KTP
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex h-44 items-center justify-center text-sm font-semibold text-[#64748B]">
+                        Tidak ada foto KTP
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {wargaDetailModal.kind === "anak" ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {[
@@ -1594,6 +1700,40 @@ export default function AdminDashboardPage() {
                   Tutup
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox Foto Wajah / KTP */}
+      {lightboxImg && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#111111]/85 p-4"
+          onClick={() => setLightboxImg(null)}
+        >
+          <div
+            className="w-full max-w-3xl overflow-hidden rounded-[12px] border-[3px] border-[#111111] bg-white shadow-[6px_6px_0_#111111]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b-[3px] border-[#111111] bg-[#FFF6E0] px-4 py-3">
+              <p className="text-base font-extrabold text-[#111111]">{lightboxImg.title}</p>
+              <button
+                type="button"
+                onClick={() => setLightboxImg(null)}
+                className="min-h-[40px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-sm font-bold text-[#111111]"
+              >
+                Tutup
+              </button>
+            </div>
+            <div className="bg-[#111111] p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={lightboxImg.src}
+                alt={lightboxImg.title}
+                className="mx-auto max-h-[78vh] w-auto object-contain"
+              />
             </div>
           </div>
         </div>

@@ -504,6 +504,54 @@ pub(crate) async fn admin_list_warga(
     })))
 }
 
+/// Fetch decrypted photos (face & KTP) for a single resident in Admin Detail modal.
+/// Kept separate from `admin_list_warga` so list pagination stays fast and lightweight.
+pub(crate) async fn admin_get_warga_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let row = sqlx::query(
+        "SELECT id, kind, face_enc, face_thumb_enc, ktp_enc FROM residents WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        error!("admin get warga detail db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat foto warga")
+    })?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
+    };
+
+    let kind: String = row.get("kind");
+    let face_enc: Option<Vec<u8>> = row.get("face_enc");
+    let face_thumb_enc: Option<Vec<u8>> = row.get("face_thumb_enc");
+    let ktp_enc: Option<Vec<u8>> = row.get("ktp_enc");
+
+    let face_photo: Option<String> = face_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let thumbnail_url: Option<String> = face_thumb_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let ktp_photo: Option<String> = ktp_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+
+    Ok(Json(serde_json::json!({
+        "id": id,
+        "kind": kind,
+        "face_photo": face_photo,
+        "thumbnail_url": thumbnail_url,
+        "ktp_photo": ktp_photo,
+    })))
+}
+
 #[derive(Deserialize)]
 pub(crate) struct UpdateWargaReq {
     nik: String,

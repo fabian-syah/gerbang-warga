@@ -529,6 +529,30 @@ export async function adminUpdateWarga(
   }
 }
 
+export async function adminGetWargaDetail(id: string): Promise<{
+  id: string;
+  kind: "dewasa" | "anak";
+  face_photo: string | null;
+  thumbnail_url: string | null;
+  ktp_photo: string | null;
+}> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}/detail`, {
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as {
+      id: string;
+      kind: "dewasa" | "anak";
+      face_photo: string | null;
+      thumbnail_url: string | null;
+      ktp_photo: string | null;
+    };
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
 export async function adminDeleteWarga(_token: string, id: string): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}`, {
