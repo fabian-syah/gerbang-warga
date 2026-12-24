@@ -77,6 +77,10 @@ export default function AdminDashboardPage() {
   const [wargaBanFilter, setWargaBanFilter] = useState<"all" | "banned" | "active">("all");
   const [wargaKindFilter, setWargaKindFilter] = useState<"all" | "dewasa" | "anak">("all");
   const [wargaGoldenFilter, setWargaGoldenFilter] = useState<"all" | "golden" | "regular">("all");
+  const [wargaPage, setWargaPage] = useState(1);
+  const [wargaLimit, setWargaLimit] = useState(20);
+  const [wargaTotal, setWargaTotal] = useState(0);
+  const [wargaTotalPages, setWargaTotalPages] = useState(1);
   const [goldenDrafts, setGoldenDrafts] = useState<Record<string, boolean>>({});
   const [petugasItems, setPetugasItems] = useState<AdminPetugasItem[]>([]);
   const [banItems, setBanItems] = useState<AdminBanItem[]>([]);
@@ -183,8 +187,12 @@ export default function AdminDashboardPage() {
             banned: bannedParam,
             kind: wargaKindFilter,
             golden: goldenParam,
+            page: wargaPage,
+            limit: wargaLimit,
           });
           setWargaItems(data.items);
+          setWargaTotal(data.total);
+          setWargaTotalPages(Math.max(1, data.total_pages || Math.ceil(data.total / wargaLimit) || 1));
           setGoldenDrafts(
             Object.fromEntries(data.items.map((item) => [item.id, Boolean(item.golden_ticket)]))
           );
@@ -207,7 +215,16 @@ export default function AdminDashboardPage() {
         setErrorMsg(err instanceof Error ? err.message : "Gagal memuat data.");
       }
     },
-    [wargaQuery, wargaBanFilter, wargaKindFilter, wargaGoldenFilter, logStatus, logDate]
+    [
+      wargaQuery,
+      wargaBanFilter,
+      wargaKindFilter,
+      wargaGoldenFilter,
+      wargaPage,
+      wargaLimit,
+      logStatus,
+      logDate,
+    ]
   );
 
   useEffect(() => {
@@ -497,15 +514,19 @@ export default function AdminDashboardPage() {
               <input
                 type="text"
                 value={wargaQuery}
-                onChange={(e) => setWargaQuery(e.target.value)}
+                onChange={(e) => {
+                  setWargaQuery(e.target.value);
+                  setWargaPage(1);
+                }}
                 placeholder="Cari Nama atau NIK..."
                 className="min-h-[48px] flex-1 rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
               />
               <select
                 value={wargaKindFilter}
-                onChange={(e) =>
-                  setWargaKindFilter(e.target.value as "all" | "dewasa" | "anak")
-                }
+                onChange={(e) => {
+                  setWargaKindFilter(e.target.value as "all" | "dewasa" | "anak");
+                  setWargaPage(1);
+                }}
                 className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
               >
                 <option value="all">Semua Kategori</option>
@@ -514,9 +535,10 @@ export default function AdminDashboardPage() {
               </select>
               <select
                 value={wargaBanFilter}
-                onChange={(e) =>
-                  setWargaBanFilter(e.target.value as "all" | "banned" | "active")
-                }
+                onChange={(e) => {
+                  setWargaBanFilter(e.target.value as "all" | "banned" | "active");
+                  setWargaPage(1);
+                }}
                 className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
               >
                 <option value="all">Semua Status</option>
@@ -525,9 +547,10 @@ export default function AdminDashboardPage() {
               </select>
               <select
                 value={wargaGoldenFilter}
-                onChange={(e) =>
-                  setWargaGoldenFilter(e.target.value as "all" | "golden" | "regular")
-                }
+                onChange={(e) => {
+                  setWargaGoldenFilter(e.target.value as "all" | "golden" | "regular");
+                  setWargaPage(1);
+                }}
                 className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base text-[#111111]"
               >
                 <option value="all">Semua Tiket</option>
@@ -681,6 +704,56 @@ export default function AdminDashboardPage() {
                   </div>
                 ))
               )}
+            </div>
+
+            {/* Pagination Warga */}
+            <div className="flex flex-col gap-3 border-t-2 border-dashed border-[#111111] pt-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-sm font-bold text-[#475569]">
+                  {wargaTotal === 0
+                    ? "0 warga"
+                    : `Menampilkan ${(wargaPage - 1) * wargaLimit + 1}–${Math.min(
+                        wargaPage * wargaLimit,
+                        wargaTotal
+                      )} dari ${wargaTotal} warga`}
+                </p>
+                <select
+                  aria-label="Jumlah data per halaman"
+                  value={wargaLimit}
+                  onChange={(e) => {
+                    setWargaLimit(Number(e.target.value));
+                    setWargaPage(1);
+                  }}
+                  className="min-h-[40px] rounded-[10px] border-[2px] border-[#111111] bg-white px-2.5 text-sm font-semibold text-[#111111]"
+                >
+                  <option value={10}>10 / hal</option>
+                  <option value={20}>20 / hal</option>
+                  <option value={50}>50 / hal</option>
+                  <option value={100}>100 / hal</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={wargaPage <= 1}
+                  onClick={() => setWargaPage((p) => Math.max(1, p - 1))}
+                  className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-sm font-bold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B]"
+                >
+                  Sebelumnya
+                </button>
+                <span className="px-2 font-mono text-sm font-extrabold text-[#111111]">
+                  {wargaPage} / {wargaTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={wargaPage >= wargaTotalPages}
+                  onClick={() => setWargaPage((p) => Math.min(wargaTotalPages, p + 1))}
+                  className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-[#FFC700] px-4 text-sm font-bold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B]"
+                >
+                  Berikutnya
+                </button>
+              </div>
             </div>
           </section>
         )}

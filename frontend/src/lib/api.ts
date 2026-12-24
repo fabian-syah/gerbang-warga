@@ -493,19 +493,35 @@ export async function adminListWarga(
     banned?: boolean | null;
     kind?: "all" | "dewasa" | "anak";
     golden?: boolean | null;
+    page?: number;
+    limit?: number;
   }
-): Promise<{ total: number; items: AdminWargaItem[] }> {
+): Promise<{
+  total: number;
+  page: number;
+  limit: number;
+  total_pages: number;
+  items: AdminWargaItem[];
+}> {
   const qs = new URLSearchParams();
   if (params.q?.trim()) qs.set("q", params.q.trim());
   if (typeof params.banned === "boolean") qs.set("banned", String(params.banned));
   if (params.kind && params.kind !== "all") qs.set("kind", params.kind);
   if (typeof params.golden === "boolean") qs.set("golden", String(params.golden));
+  if (params.page && params.page > 0) qs.set("page", String(params.page));
+  if (params.limit && params.limit > 0) qs.set("limit", String(params.limit));
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga?${qs.toString()}`, {
       credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
-    return (await res.json()) as { total: number; items: AdminWargaItem[] };
+    return (await res.json()) as {
+      total: number;
+      page: number;
+      limit: number;
+      total_pages: number;
+      items: AdminWargaItem[];
+    };
   } catch (err) {
     handleNetworkError(err);
   }

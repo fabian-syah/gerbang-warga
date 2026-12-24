@@ -381,7 +381,51 @@ fn default_page() -> usize {
     1
 }
 fn default_limit() -> usize {
-    50
+    20
+}
+
+fn map_admin_warga_row(
+    r: &sqlx::postgres::PgRow,
+    enc_key: &[u8; 32],
+    nik: String,
+    nama: String,
+    guardian_name: Option<String>,
+) -> serde_json::Value {
+    let payload_enc: Vec<u8> = r.get("payload_enc");
+    let extra: serde_json::Value = decrypt_aes_gcm(&payload_enc, enc_key)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let id: Uuid = r.get("id");
+    let kind: String = r.get("kind");
+    let age_years: Option<i16> = r.get("age_years");
+    let qr_token: Option<String> = r.get("qr_token");
+    let is_banned: bool = r.get("is_banned");
+    let ban_reason: Option<String> = r.get("ban_reason");
+    let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
+    let golden_ticket: bool = r.get("golden_ticket");
+    let golden_ticket_at: Option<DateTime<Utc>> = r.get("golden_ticket_at");
+    let golden_ticket_by: Option<String> = r.get("golden_ticket_by");
+    let created_at: DateTime<Utc> = r.get("created_at");
+
+    serde_json::json!({
+        "id": id,
+        "kind": kind,
+        "age_years": age_years,
+        "guardian_name": guardian_name,
+        "qr_token": qr_token,
+        "nik": nik,
+        "nama": nama,
+        "biodata": extra,
+        "is_banned": is_banned,
+        "ban_reason": ban_reason,
+        "banned_at": banned_at,
+        "golden_ticket": golden_ticket,
+        "golden_ticket_at": golden_ticket_at,
+        "golden_ticket_by": golden_ticket_by,
+        "created_at": created_at,
+    })
 }
 
 pub(crate) async fn admin_list_warga(
@@ -391,115 +435,203 @@ pub(crate) async fn admin_list_warga(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, _) = require_admin(&state, &headers).await?;
 
-    let rows = sqlx::query(
-        "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
-                is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
-         FROM residents ORDER BY created_at DESC",
-    )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| {
-        error!("admin list warga error: {}", e);
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat data warga")
-    })?;
-
-    let q_lower = query
+    let q_trimmed = query
         .q
         .as_deref()
-        .map(|s| s.trim().to_lowercase())
+        .map(str::trim)
         .filter(|s| !s.is_empty());
-    let kind_filter = query
+    let kind_filter: Option<String> = query
         .kind
         .as_deref()
         .map(|s| s.trim().to_lowercase())
         .filter(|s| s == "dewasa" || s == "anak");
+    let banned_filter: Option<bool> = query.banned;
+    let golden_filter: Option<bool> = query.golden;
 
-    let mut filtered = Vec::new();
-    for r in rows {
-        let kind: String = r.get("kind");
-        if let Some(kf) = &kind_filter {
-            if &kind != kf {
-                continue;
-            }
-        }
-        let is_banned: bool = r.get("is_banned");
-        if let Some(bf) = query.banned {
-            if is_banned != bf {
-                continue;
-            }
-        }
-        let golden_ticket: bool = r.get("golden_ticket");
-        if let Some(gf) = query.golden {
-            if golden_ticket != gf {
-                continue;
-            }
-        }
-        let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
-        let nama_enc: Vec<u8> = r.get("nama_enc");
-        let guardian_name_enc: Option<Vec<u8>> = r.get("guardian_name_enc");
-        let payload_enc: Vec<u8> = r.get("payload_enc");
-        let age_years: Option<i16> = r.get("age_years");
-
-        let nik = nik_enc
-            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
-            .and_then(|b| String::from_utf8(b).ok())
-            .unwrap_or_default();
-        let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .unwrap_or_default();
-        let guardian_name = guardian_name_enc
-            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
-            .and_then(|b| String::from_utf8(b).ok());
-
-        if let Some(q) = &q_lower {
-            if !nik.to_lowercase().contains(q) && !nama.to_lowercase().contains(q) {
-                continue;
-            }
-        }
-
-        let extra: serde_json::Value = decrypt_aes_gcm(&payload_enc, &state.enc_key)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        let id: Uuid = r.get("id");
-        let qr_token: Option<String> = r.get("qr_token");
-        let ban_reason: Option<String> = r.get("ban_reason");
-        let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
-        let golden_ticket_at: Option<DateTime<Utc>> = r.get("golden_ticket_at");
-        let golden_ticket_by: Option<String> = r.get("golden_ticket_by");
-        let created_at: DateTime<Utc> = r.get("created_at");
-
-        filtered.push(serde_json::json!({
-            "id": id,
-            "kind": kind,
-            "age_years": age_years,
-            "guardian_name": guardian_name,
-            "qr_token": qr_token,
-            "nik": nik,
-            "nama": nama,
-            "biodata": extra,
-            "is_banned": is_banned,
-            "ban_reason": ban_reason,
-            "banned_at": banned_at,
-            "golden_ticket": golden_ticket,
-            "golden_ticket_at": golden_ticket_at,
-            "golden_ticket_by": golden_ticket_by,
-            "created_at": created_at,
-        }));
-    }
-
-    let total = filtered.len();
     let page = query.page.max(1);
-    let limit = query.limit.clamp(1, 200);
-    let start = (page - 1) * limit;
-    let items: Vec<serde_json::Value> = filtered.into_iter().skip(start).take(limit).collect();
+    let limit = query.limit.clamp(1, 100);
+    let offset = (page - 1) * limit;
+
+    // Fast Path A: No search text -> true SQL COUNT(*) + LIMIT/OFFSET (O(limit) decryption, zero N+1)
+    let (total, items): (usize, Vec<serde_json::Value>) = if q_trimmed.is_none() {
+        let total_i64: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM residents \
+             WHERE ($1::text IS NULL OR kind = $1) \
+               AND ($2::boolean IS NULL OR is_banned = $2) \
+               AND ($3::boolean IS NULL OR golden_ticket = $3)",
+        )
+        .bind(&kind_filter)
+        .bind(banned_filter)
+        .bind(golden_filter)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin list warga count error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menghitung data warga")
+        })?;
+
+        let rows = sqlx::query(
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+                    is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
+             FROM residents \
+             WHERE ($1::text IS NULL OR kind = $1) \
+               AND ($2::boolean IS NULL OR is_banned = $2) \
+               AND ($3::boolean IS NULL OR golden_ticket = $3) \
+             ORDER BY created_at DESC \
+             LIMIT $4 OFFSET $5",
+        )
+        .bind(&kind_filter)
+        .bind(banned_filter)
+        .bind(golden_filter)
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin list warga page error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat data warga")
+        })?;
+
+        let items = rows
+            .iter()
+            .map(|r| {
+                let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
+                let nama_enc: Vec<u8> = r.get("nama_enc");
+                let guardian_name_enc: Option<Vec<u8>> = r.get("guardian_name_enc");
+                let nik = nik_enc
+                    .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                let guardian_name = guardian_name_enc
+                    .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+                    .and_then(|b| String::from_utf8(b).ok());
+                map_admin_warga_row(r, &state.enc_key, nik, nama, guardian_name)
+            })
+            .collect();
+
+        (total_i64.max(0) as usize, items)
+    } else if let Some(q_raw) = q_trimmed.filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit())) {
+        // Fast Path B: Exact 16-digit NIK -> indexed `nik_hash` lookup (O(1))
+        let nik_hash = hash_nik(q_raw, &state.pepper)
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
+        let rows = sqlx::query(
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+                    is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
+             FROM residents \
+             WHERE nik_hash = $1 \
+               AND ($2::text IS NULL OR kind = $2) \
+               AND ($3::boolean IS NULL OR is_banned = $3) \
+               AND ($4::boolean IS NULL OR golden_ticket = $4) \
+             ORDER BY created_at DESC",
+        )
+        .bind(&nik_hash)
+        .bind(&kind_filter)
+        .bind(banned_filter)
+        .bind(golden_filter)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin list warga nik search error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencari data warga")
+        })?;
+
+        let total = rows.len();
+        let items = rows
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|r| {
+                let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
+                let nama_enc: Vec<u8> = r.get("nama_enc");
+                let guardian_name_enc: Option<Vec<u8>> = r.get("guardian_name_enc");
+                let nik = nik_enc
+                    .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                let guardian_name = guardian_name_enc
+                    .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+                    .and_then(|b| String::from_utf8(b).ok());
+                map_admin_warga_row(r, &state.enc_key, nik, nama, guardian_name)
+            })
+            .collect();
+
+        (total, items)
+    } else {
+        // Path C: Partial name/NIK search (single SQL query with WHERE filters, decrypt only nama/nik before slicing)
+        let q_lower = q_trimmed.unwrap_or("").to_lowercase();
+        let rows = sqlx::query(
+            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+                    is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
+             FROM residents \
+             WHERE ($1::text IS NULL OR kind = $1) \
+               AND ($2::boolean IS NULL OR is_banned = $2) \
+               AND ($3::boolean IS NULL OR golden_ticket = $3) \
+             ORDER BY created_at DESC",
+        )
+        .bind(&kind_filter)
+        .bind(banned_filter)
+        .bind(golden_filter)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| {
+            error!("admin list warga search error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat data warga")
+        })?;
+
+        let mut matched_idx: Vec<(usize, String, String)> = Vec::new();
+        for (idx, r) in rows.iter().enumerate() {
+            let nik_enc: Option<Vec<u8>> = r.get("nik_enc");
+            let nama_enc: Vec<u8> = r.get("nama_enc");
+            let nik = nik_enc
+                .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default();
+            let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default();
+            if nik.to_lowercase().contains(&q_lower) || nama.to_lowercase().contains(&q_lower) {
+                matched_idx.push((idx, nik, nama));
+            }
+        }
+
+        let total = matched_idx.len();
+        let items = matched_idx
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(idx, nik, nama)| {
+                let r = &rows[idx];
+                let guardian_name_enc: Option<Vec<u8>> = r.get("guardian_name_enc");
+                let guardian_name = guardian_name_enc
+                    .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+                    .and_then(|b| String::from_utf8(b).ok());
+                map_admin_warga_row(r, &state.enc_key, nik, nama, guardian_name)
+            })
+            .collect();
+
+        (total, items)
+    };
+
+    let total_pages = if total == 0 {
+        1
+    } else {
+        (total + limit - 1) / limit
+    };
 
     Ok(Json(serde_json::json!({
         "total": total,
         "page": page,
         "limit": limit,
+        "total_pages": total_pages,
         "items": items,
     })))
 }
