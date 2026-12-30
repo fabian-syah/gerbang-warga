@@ -486,6 +486,52 @@ pub(crate) async fn require_admin(
     Ok((token, session))
 }
 
+async fn check_ktp_not_selfie(
+    state: &AppState,
+    img_bytes: Vec<u8>,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    let Some(embedder) = &state.face_embedder else {
+        return Ok(());
+    };
+    if !embedder.has_detector() {
+        return Ok(());
+    }
+    let _permit = state
+        .face_semaphore
+        .acquire()
+        .await
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
+    let emb_arc = Arc::clone(embedder);
+    let is_selfie = tokio::task::spawn_blocking(move || {
+        let Ok(img) = image::load_from_memory(&img_bytes) else {
+            return false;
+        };
+        let rgb = img.to_rgb8();
+        let img_w = rgb.width() as f32;
+        let img_h = rgb.height() as f32;
+        let img_area = (img_w * img_h).max(1.0);
+        let faces = emb_arc.detect_faces(&rgb);
+        faces.into_iter().any(|f| {
+            let fw = f.x2.saturating_sub(f.x1) as f32;
+            let fh = f.y2.saturating_sub(f.y1) as f32;
+            let area_ratio = (fw * fh) / img_area;
+            let height_ratio = fh / img_h.max(1.0);
+            area_ratio > 0.20 || height_ratio > 0.42
+        })
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memvalidasi foto e-KTP"))?;
+
+    if is_selfie {
+        return Err(api_error_coded(
+            StatusCode::BAD_REQUEST,
+            "KTP_IS_SELFIE",
+            "Foto terdeteksi sebagai foto wajah/selfie, bukan e-KTP. Silakan unggah foto kartu e-KTP asli.",
+        ));
+    }
+    Ok(())
+}
+
 async fn create_ocr_job(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -545,6 +591,9 @@ async fn create_ocr_job(
             "Format gambar harus JPEG, PNG, atau WebP",
         ));
     }
+
+    // Reject obvious selfie / close-up face photos uploaded as e-KTP
+    check_ktp_not_selfie(&state, bytes.clone()).await?;
 
     let job_id = Uuid::new_v4().to_string();
     let mut conn = state
@@ -768,6 +817,41 @@ async fn insert_resident_inner(
     if let Some(raw_ktp) = body.ktp_base64.as_deref() {
         let trimmed = raw_ktp.trim();
         if !trimmed.is_empty() && trimmed.starts_with("data:image/") && trimmed.len() <= MAX_FACE_DATAURL_BYTES {
+            // Re-validate anti-selfie on registration submit so it cannot be bypassed
+            if let Ok(decoded_img) = face::decode_data_url(trimmed) {
+                if let Some(embedder) = &state.face_embedder {
+                    if embedder.has_detector() {
+                        let _permit = state
+                            .face_semaphore
+                            .acquire()
+                            .await
+                            .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "Server sibuk"))?;
+                        let emb_arc = Arc::clone(embedder);
+                        let is_selfie = tokio::task::spawn_blocking(move || {
+                            let rgb = decoded_img.to_rgb8();
+                            let img_w = rgb.width() as f32;
+                            let img_h = rgb.height() as f32;
+                            let img_area = (img_w * img_h).max(1.0);
+                            emb_arc.detect_faces(&rgb).into_iter().any(|f| {
+                                let fw = f.x2.saturating_sub(f.x1) as f32;
+                                let fh = f.y2.saturating_sub(f.y1) as f32;
+                                (fw * fh) / img_area > 0.20 || fh / img_h.max(1.0) > 0.42
+                            })
+                        })
+                        .await
+                        .map_err(|_| {
+                            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memvalidasi foto e-KTP")
+                        })?;
+                        if is_selfie {
+                            return Err(api_error_coded(
+                                StatusCode::BAD_REQUEST,
+                                "KTP_IS_SELFIE",
+                                "Foto terdeteksi sebagai foto wajah/selfie, bukan e-KTP. Silakan unggah foto kartu e-KTP asli.",
+                            ));
+                        }
+                    }
+                }
+            }
             ktp_enc = encrypt_aes_gcm(trimmed.as_bytes(), &state.enc_key).ok();
         }
     }
@@ -992,6 +1076,8 @@ struct AnakReq {
     #[serde(default)]
     guardian_name: Option<String>,
     face_base64: String,
+    #[serde(default, alias = "kia_image")]
+    kia_base64: Option<String>,
 }
 
 async fn insert_anak_inner(
@@ -1009,10 +1095,10 @@ async fn insert_anak_inner(
     if nama.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "Nama anak wajib diisi"));
     }
-    if !(1..=17).contains(&body.usia) {
+    if !(3..=16).contains(&body.usia) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
-            "Usia anak harus antara 1 sampai 17 tahun",
+            "Pendaftaran anak hanya berlaku untuk usia 3 sampai 16 tahun.",
         ));
     }
 
@@ -1045,6 +1131,39 @@ async fn insert_anak_inner(
         .and_then(|thumb| encrypt_aes_gcm(thumb.as_bytes(), &state.enc_key).ok());
     let face_embedding_bytes: Option<Vec<u8>> = None;
 
+    let mut kia_enc: Option<Vec<u8>> = None;
+    if let Some(raw_kia) = body.kia_base64.as_deref() {
+        let trimmed_kia = raw_kia.trim();
+        if !trimmed_kia.is_empty() {
+            if !trimmed_kia.starts_with("data:image/") {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Format foto KIA / Kartu Pelajar harus data URL gambar",
+                ));
+            }
+            if trimmed_kia.len() > MAX_FACE_DATAURL_BYTES {
+                return Err(api_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Ukuran foto KIA / Kartu Pelajar terlalu besar",
+                ));
+            }
+            if face::decode_data_url(trimmed_kia).is_err() {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "File foto KIA / Kartu Pelajar tidak valid atau rusak.",
+                ));
+            }
+            kia_enc = Some(
+                encrypt_aes_gcm(trimmed_kia.as_bytes(), &state.enc_key).map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Gagal enkripsi foto KIA / Kartu Pelajar",
+                    )
+                })?,
+            );
+        }
+    }
+
     let nama_enc = encrypt_aes_gcm(nama.as_bytes(), &state.enc_key)
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi nama"))?;
     let guardian_name_enc = body
@@ -1068,8 +1187,8 @@ async fn insert_anak_inner(
     sqlx::query(
         "INSERT INTO residents \
          (id, kind, qr_token, nik_hash, nik_enc, nama_enc, age_years, guardian_name_enc, consent_guardian_at, \
-          payload_enc, face_enc, face_thumb_enc, face_embedding, registered_by, consent_at) \
-         VALUES ($1, 'anak', $2, NULL, NULL, $3, $4, $5, $6, $7, $8, $9, $10, $11, $6)",
+          payload_enc, face_enc, face_thumb_enc, face_embedding, kia_enc, registered_by, consent_at) \
+         VALUES ($1, 'anak', $2, NULL, NULL, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $6)",
     )
     .bind(id)
     .bind(&qr_token)
@@ -1081,6 +1200,7 @@ async fn insert_anak_inner(
     .bind(&face_enc)
     .bind(&face_thumb_enc)
     .bind(&face_embedding_bytes)
+    .bind(&kia_enc)
     .bind(registered_by)
     .execute(&state.db)
     .await
@@ -2365,6 +2485,11 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     )
     .execute(db)
     .await;
+
+    // 010_anak_kia.sql schema update (idempotent)
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS kia_enc BYTEA")
+        .execute(db)
+        .await;
 
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())

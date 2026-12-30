@@ -7,6 +7,7 @@ import { calculateAgeWib } from "@/lib/age";
 import { ApiError, createResident, getOcrJob, getPublicConfig, submitOcrJob } from "@/lib/api";
 import { downloadQrPng } from "@/lib/qr";
 import type { OcrResult, ResidentPayload, ResidentResponse } from "@/types/ocr";
+import { LiveDocumentCamera } from "./LiveDocumentCamera";
 import { LiveFaceCamera } from "./LiveFaceCamera";
 
 type Step = "upload" | "processing" | "review" | "ticket";
@@ -173,6 +174,8 @@ export function KtpRegistrationFlow({
   const [ticket, setTicket] = useState<ResidentResponse | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [showPhotoOnMobile, setShowPhotoOnMobile] = useState(false);
+  const [showKtpCamera, setShowKtpCamera] = useState(false);
+  const [ktpVerified, setKtpVerified] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [duplicateNik, setDuplicateNik] = useState<string | null>(null);
   const [bannedInfo, setBannedInfo] = useState<{
@@ -225,16 +228,21 @@ export function KtpRegistrationFlow({
           setForm(mapped);
           setOcrBaseline(mapped);
           setOcrWarnings(res.result.warnings ?? []);
+          setKtpVerified(true);
           setErrorMsg(null);
           setStep("review");
           return;
         } else if (res.status === "failed") {
+          setKtpVerified(false);
+          setOcrBaseline(null);
+          setJobId(null);
           setErrorMsg(res.error || "Gagal membaca foto KTP. Silakan coba lagi.");
           setStep("upload");
           return;
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
+        setKtpVerified(false);
         setErrorMsg(err instanceof Error ? err.message : "Terjadi kesalahan saat memeriksa status.");
         setStep("upload");
         return;
@@ -257,14 +265,28 @@ export function KtpRegistrationFlow({
     const selected = e.target.files?.[0] ?? null;
     if (!selected) return;
     setErrorMsg(null);
+    setKtpVerified(false);
+    setOcrBaseline(null);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(selected);
     setPreviewUrl(URL.createObjectURL(selected));
+    setShowKtpCamera(false);
+  }
+
+  function handleKtpCameraCapture(capturedFile: File) {
+    setErrorMsg(null);
+    setKtpVerified(false);
+    setOcrBaseline(null);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setFile(capturedFile);
+    setPreviewUrl(URL.createObjectURL(capturedFile));
+    setShowKtpCamera(false);
   }
 
   async function handleProcessKtp() {
     if (!file || !consent) return;
     setErrorMsg(null);
+    setKtpVerified(false);
     setSubmitting(true);
     try {
       const optimized = await optimizeKtpForUpload(file);
@@ -272,6 +294,7 @@ export function KtpRegistrationFlow({
       setJobId(job_id);
       setStep("processing");
     } catch (err) {
+      setKtpVerified(false);
       setErrorMsg(err instanceof Error ? err.message : "Gagal mengirim foto KTP.");
     } finally {
       setSubmitting(false);
@@ -305,6 +328,10 @@ export function KtpRegistrationFlow({
     }
     if (!facePhoto) {
       setErrorMsg("Foto wajah langsung wajib diambil sebelum menyimpan data.");
+      return;
+    }
+    if (!ktpVerified) {
+      setErrorMsg("Silakan proses foto e-KTP yang valid terlebih dahulu.");
       return;
     }
     if (mode === "warga") {
@@ -396,6 +423,9 @@ export function KtpRegistrationFlow({
     setDuplicateNik(null);
     setBannedInfo(null);
     setShowPhotoOnMobile(false);
+    setShowKtpCamera(false);
+    setKtpVerified(false);
+    setOcrBaseline(null);
     if (cameraInputRef.current) cameraInputRef.current.value = "";
     if (galleryInputRef.current) galleryInputRef.current.value = "";
     setStep("upload");
@@ -626,25 +656,17 @@ export function KtpRegistrationFlow({
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleFileChange}
-                className="sr-only"
-                id="ktp-camera-input"
-              />
-              <label
-                htmlFor="ktp-camera-input"
+              <button
+                type="button"
+                onClick={() => setShowKtpCamera((v) => !v)}
                 className={
                   isGlass
                     ? "flex min-h-[56px] cursor-pointer items-center justify-center rounded-2xl bg-slate-900 px-5 py-3 text-center text-base font-semibold text-white shadow-sm transition hover:bg-slate-800"
                     : "nb-btn flex min-h-[56px] cursor-pointer items-center justify-center bg-[#4D7CFF] px-5 py-3 text-center text-base font-extrabold text-white"
                 }
               >
-                Foto KTP (Kamera Belakang)
-              </label>
+                {showKtpCamera ? "Tutup Kamera e-KTP" : "Foto e-KTP (Kamera)"}
+              </button>
 
               <input
                 ref={galleryInputRef}
@@ -665,6 +687,15 @@ export function KtpRegistrationFlow({
                 Pilih File / Galeri
               </label>
             </div>
+
+            {showKtpCamera && (
+              <LiveDocumentCamera
+                label="Kamera e-KTP (Tanpa Mirror)"
+                defaultFacing="environment"
+                onCapture={(capturedFile) => handleKtpCameraCapture(capturedFile)}
+                onClose={() => setShowKtpCamera(false)}
+              />
+            )}
 
             {previewUrl && (
               <div
@@ -1009,7 +1040,7 @@ export function KtpRegistrationFlow({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || isAgeBlocked}
+                  disabled={submitting || isAgeBlocked || !ktpVerified}
                   className={primaryBtnClass}
                 >
                   {submitting ? "Menyimpan..." : "Simpan & Buat QR"}

@@ -646,7 +646,7 @@ pub(crate) async fn admin_get_warga_detail(
     let (_, _) = require_admin(&state, &headers).await?;
 
     let row = sqlx::query(
-        "SELECT id, kind, face_enc, face_thumb_enc, ktp_enc FROM residents WHERE id = $1",
+        "SELECT id, kind, face_enc, face_thumb_enc, ktp_enc, kia_enc FROM residents WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -664,6 +664,7 @@ pub(crate) async fn admin_get_warga_detail(
     let face_enc: Option<Vec<u8>> = row.get("face_enc");
     let face_thumb_enc: Option<Vec<u8>> = row.get("face_thumb_enc");
     let ktp_enc: Option<Vec<u8>> = row.get("ktp_enc");
+    let kia_enc: Option<Vec<u8>> = row.get("kia_enc");
 
     let face_photo: Option<String> = face_enc
         .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
@@ -674,6 +675,9 @@ pub(crate) async fn admin_get_warga_detail(
     let ktp_photo: Option<String> = ktp_enc
         .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
         .and_then(|b| String::from_utf8(b).ok());
+    let kia_photo: Option<String> = kia_enc
+        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+        .and_then(|b| String::from_utf8(b).ok());
 
     Ok(Json(serde_json::json!({
         "id": id,
@@ -681,6 +685,7 @@ pub(crate) async fn admin_get_warga_detail(
         "face_photo": face_photo,
         "thumbnail_url": thumbnail_url,
         "ktp_photo": ktp_photo,
+        "kia_photo": kia_photo,
     })))
 }
 

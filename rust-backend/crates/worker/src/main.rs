@@ -17,16 +17,62 @@ use rten::Model;
 use tokio::{signal, sync::Semaphore};
 use tracing::{debug, error, info, warn};
 
+const KTP_KEYWORDS: &[&str] = &[
+    "PROVINSI",
+    "KABUPATEN",
+    "KOTA",
+    "NIK",
+    "NAMA",
+    "LAHIR",
+    "ALAMAT",
+    "RT/RW",
+    "RTRW",
+    "KEL/DESA",
+    "KELDESA",
+    "KECAMATAN",
+    "AGAMA",
+    "PERKAWINAN",
+    "PEKERJAAN",
+    "KEWARGANEGARAAN",
+    "WNI",
+    "BERLAKU",
+];
+
+fn is_valid_ktp_signal(raw_text_upper: &str, parsed: &OcrResult) -> bool {
+    if let Some(nik) = parsed.nik.as_deref() {
+        let cleaned = nik.trim();
+        if cleaned.len() == 16 && cleaned.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    let mut hits = 0usize;
+    for kw in KTP_KEYWORDS {
+        if raw_text_upper.contains(kw) {
+            hits += 1;
+            if hits >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 trait OcrEngine: Send + Sync {
-    fn recognize_ktp(&self, img: &DynamicImage) -> anyhow::Result<(OcrResult, usize)>;
+    fn recognize_ktp(&self, img: &DynamicImage) -> anyhow::Result<(OcrResult, usize, bool)>;
 }
 
 impl OcrEngine for PaddleOrtEngine {
-    fn recognize_ktp(&self, img: &DynamicImage) -> anyhow::Result<(OcrResult, usize)> {
+    fn recognize_ktp(&self, img: &DynamicImage) -> anyhow::Result<(OcrResult, usize, bool)> {
         let boxes = self.recognize_boxes(img)?;
         debug!("PP-OCR detected {} boxes", boxes.len());
+        let raw_upper = boxes
+            .iter()
+            .map(|b| b.text.to_uppercase())
+            .collect::<Vec<_>>()
+            .join(" ");
         let parsed = parser::parse_ktp_boxes(&boxes);
-        Ok((parsed, boxes.len()))
+        let valid_ktp = is_valid_ktp_signal(&raw_upper, &parsed);
+        Ok((parsed, boxes.len(), valid_ktp))
     }
 }
 
@@ -70,7 +116,7 @@ impl OcrsEngine {
 }
 
 impl OcrEngine for OcrsEngine {
-    fn recognize_ktp(&self, img: &DynamicImage) -> anyhow::Result<(OcrResult, usize)> {
+    fn recognize_ktp(&self, img: &DynamicImage) -> anyhow::Result<(OcrResult, usize, bool)> {
         let rgb = img.to_rgb8();
         let img_source = ImageSource::from_bytes(rgb.as_raw(), rgb.dimensions())
             .map_err(|e| anyhow::anyhow!("Gagal membuat ImageSource: {}", e))?;
@@ -79,7 +125,8 @@ impl OcrEngine for OcrsEngine {
         debug!("OCR raw text:\n{}", text);
         let line_count = text.lines().count();
         let parsed = parser::parse_ktp_text(&text);
-        Ok((parsed, line_count))
+        let valid_ktp = is_valid_ktp_signal(&text.to_uppercase(), &parsed);
+        Ok((parsed, line_count, valid_ktp))
     }
 }
 
@@ -121,7 +168,7 @@ async fn process_job(
     let preprocess_ms = t0.elapsed().as_millis();
 
     let t1 = Instant::now();
-    let (parsed, boxes) = engine.recognize_ktp(&pre)?;
+    let (parsed, boxes, valid_ktp) = engine.recognize_ktp(&pre)?;
     let ocr_ms = t1.elapsed().as_millis();
 
     info!(
@@ -129,10 +176,25 @@ async fn process_job(
         orig = %format!("{}x{}", orig_w, orig_h),
         out = %format!("{}x{}", out_w, out_h),
         boxes,
+        valid_ktp,
         preprocess_ms,
         ocr_ms,
         "OCR job selesai"
     );
+
+    if !valid_ktp {
+        let failed = serde_json::to_string(&JobResponse {
+            job_id: job_id.to_string(),
+            status: JobStatus::Failed,
+            result: None,
+            error: Some(
+                "Gambar tidak terdeteksi sebagai e-KTP yang valid. Pastikan seluruh kartu e-KTP terlihat jelas dan tidak buram."
+                    .to_string(),
+            ),
+        })?;
+        let _: () = conn.set_ex(format!("ocr:job:{job_id}"), failed, 900).await?;
+        return Ok(());
+    }
 
     let done = serde_json::to_string(&JobResponse {
         job_id: job_id.to_string(),

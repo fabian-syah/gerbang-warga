@@ -551,6 +551,7 @@ export async function adminGetWargaDetail(id: string): Promise<{
   face_photo: string | null;
   thumbnail_url: string | null;
   ktp_photo: string | null;
+  kia_photo: string | null;
 }> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/${encodeURIComponent(id)}/detail`, {
@@ -563,6 +564,7 @@ export async function adminGetWargaDetail(id: string): Promise<{
       face_photo: string | null;
       thumbnail_url: string | null;
       ktp_photo: string | null;
+      kia_photo: string | null;
     };
   } catch (err) {
     handleNetworkError(err);

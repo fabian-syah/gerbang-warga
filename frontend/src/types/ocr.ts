@@ -50,6 +50,7 @@ export interface AnakPayload {
   consent_guardian: boolean;
   guardian_name?: string;
   face_base64: string;
+  kia_base64?: string;
 }
 
 export interface ResidentResponse {

@@ -135,12 +135,19 @@ export default function AdminDashboardPage() {
     face_photo: string | null;
     thumbnail_url: string | null;
     ktp_photo: string | null;
-  }>({ loading: false, face_photo: null, thumbnail_url: null, ktp_photo: null });
+    kia_photo: string | null;
+  }>({ loading: false, face_photo: null, thumbnail_url: null, ktp_photo: null, kia_photo: null });
   const [lightboxImg, setLightboxImg] = useState<{ src: string; title: string } | null>(null);
 
   function openWargaDetail(w: AdminWargaItem) {
     setWargaDetailModal(w);
-    setDetailPhotos({ loading: true, face_photo: null, thumbnail_url: null, ktp_photo: null });
+    setDetailPhotos({
+      loading: true,
+      face_photo: null,
+      thumbnail_url: null,
+      ktp_photo: null,
+      kia_photo: null,
+    });
     adminGetWargaDetail(w.id)
       .then((res) => {
         setDetailPhotos({
@@ -148,10 +155,17 @@ export default function AdminDashboardPage() {
           face_photo: res.face_photo,
           thumbnail_url: res.thumbnail_url,
           ktp_photo: res.ktp_photo,
+          kia_photo: res.kia_photo,
         });
       })
       .catch(() => {
-        setDetailPhotos({ loading: false, face_photo: null, thumbnail_url: null, ktp_photo: null });
+        setDetailPhotos({
+          loading: false,
+          face_photo: null,
+          thumbnail_url: null,
+          ktp_photo: null,
+          kia_photo: null,
+        });
       });
   }
 
@@ -1516,10 +1530,12 @@ export default function AdminDashboardPage() {
             </div>
 
             <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5">
-              {/* Foto Wajah & Foto KTP */}
+              {/* Foto Wajah & Foto KTP / KIA */}
               <div
                 className={`grid grid-cols-1 gap-3 ${
-                  wargaDetailModal.kind === "anak" ? "sm:grid-cols-1" : "sm:grid-cols-2"
+                  wargaDetailModal.kind === "anak" && !detailPhotos.kia_photo
+                    ? "sm:grid-cols-1"
+                    : "sm:grid-cols-2"
                 }`}
               >
                 <div className="overflow-hidden rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0]/60">
@@ -1557,6 +1573,34 @@ export default function AdminDashboardPage() {
                     </div>
                   )}
                 </div>
+
+                {wargaDetailModal.kind === "anak" && detailPhotos.kia_photo && (
+                  <div className="overflow-hidden rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0]/60">
+                    <p className="border-b-2 border-[#111111] bg-[#FFF6E0] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wide text-[#475569]">
+                      Foto KIA / Kartu Pelajar
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImg({
+                          src: detailPhotos.kia_photo!,
+                          title: `Foto KIA / Kartu Pelajar — ${wargaDetailModal.nama}`,
+                        })
+                      }
+                      className="block w-full bg-white text-left"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={detailPhotos.kia_photo}
+                        alt={`Foto KIA / Kartu Pelajar ${wargaDetailModal.nama}`}
+                        className="h-44 w-full object-cover"
+                      />
+                      <span className="block bg-[#F1F5F9] px-2 py-1 text-center text-xs font-semibold text-[#475569]">
+                        Klik perbesar KIA / Kartu Pelajar
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {wargaDetailModal.kind !== "anak" && (
                   <div className="overflow-hidden rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0]/60">

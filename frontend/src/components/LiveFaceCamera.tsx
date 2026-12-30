@@ -100,6 +100,8 @@ export function LiveFaceCamera({
 }: LiveFaceCameraProps) {
   const [facing, setFacing] = useState<"user" | "environment">(defaultFacing);
   const [flipHorizontal, setFlipHorizontal] = useState(defaultFacing === "user");
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
@@ -132,8 +134,20 @@ export function LiveFaceCamera({
     setVerifying(false);
   }, []);
 
+  const refreshDevices = useCallback(async () => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const vids = list.filter((d) => d.kind === "videoinput");
+      setDevices(vids);
+      return vids;
+    } catch {
+      return [];
+    }
+  }, []);
+
   const startCamera = useCallback(
-    async (mode: "user" | "environment") => {
+    async (mode: "user" | "environment", deviceId?: string | null) => {
       setCameraError(null);
       stopStream();
 
@@ -145,23 +159,32 @@ export function LiveFaceCamera({
       }
 
       try {
+        const videoConstraints: MediaTrackConstraints = deviceId
+          ? { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }
+          : { facingMode: { ideal: mode }, width: { ideal: 640 }, height: { ideal: 480 } };
+
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: mode }, width: { ideal: 640 }, height: { ideal: 480 } },
+          video: videoConstraints,
           audio: false,
         });
         streamRef.current = stream;
+        const trackSettings = stream.getVideoTracks()[0]?.getSettings();
+        if (trackSettings?.deviceId) {
+          setActiveDeviceId(trackSettings.deviceId);
+        }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
         }
         setCameraActive(true);
+        void refreshDevices();
       } catch {
         setCameraError(
           "Izin kamera ditolak atau kamera tidak ditemukan. Aktifkan izin kamera pada browser Anda."
         );
       }
     },
-    [stopStream]
+    [stopStream, refreshDevices]
   );
 
   useEffect(() => {
@@ -232,12 +255,25 @@ export function LiveFaceCamera({
     return () => window.clearInterval(interval);
   }, [verifying, cameraActive, livenessPassed, challenge, flipHorizontal]);
 
-  function handleSwitchCamera() {
+  async function handleSwitchCamera() {
     const next = facing === "user" ? "environment" : "user";
+    const list = devices.length > 0 ? devices : await refreshDevices();
     setFacing(next);
     setFlipHorizontal(next === "user");
+
+    if (list.length > 1) {
+      const currentIdx = list.findIndex((d) => d.deviceId === activeDeviceId);
+      const nextId = list[(currentIdx + 1) % list.length].deviceId;
+      setActiveDeviceId(nextId);
+      if (cameraActive) {
+        await startCamera(next, nextId);
+      }
+      return;
+    }
+
+    setActiveDeviceId(null);
     if (cameraActive) {
-      void startCamera(next);
+      await startCamera(next, null);
     }
   }
 
@@ -317,10 +353,10 @@ export function LiveFaceCamera({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={handleSwitchCamera}
+              onClick={() => void handleSwitchCamera()}
               className="min-h-[48px] rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
             >
-              {facing === "user" ? "Kamera: Depan (Ganti)" : "Kamera: Belakang (Ganti)"}
+              Ganti Kamera ({facing === "user" ? "Depan" : "Belakang"})
             </button>
             <button
               type="button"

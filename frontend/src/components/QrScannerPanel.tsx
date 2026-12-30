@@ -11,6 +11,9 @@ const READER_ID = "gw-qr-reader";
 
 export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
   const [scanning, setScanning] = useState(false);
+  const [facing, setFacing] = useState<"environment" | "user">("environment");
+  const [deviceIds, setDeviceIds] = useState<string[]>([]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const scannerRef = useRef<Html5Qrcode | null>(null);
 
@@ -36,33 +39,70 @@ export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
     };
   }, [stopScanner]);
 
-  async function startScanner() {
-    setScanError(null);
-    await stopScanner();
-
+  const refreshDevices = useCallback(async (): Promise<string[]> => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return [];
     try {
-      const { Html5Qrcode: Html5QrcodeCls } = await import("html5-qrcode");
-      const scanner = new Html5QrcodeCls(READER_ID);
-      scannerRef.current = scanner;
-      setScanning(true);
-
-      await scanner.start(
-        { facingMode: "environment" },
-        { fps: 10, qrbox: { width: 240, height: 240 } },
-        (decodedText) => {
-          void stopScanner();
-          onScan(decodedText);
-        },
-        () => {
-          // ignore per-frame decode misses
-        }
-      );
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const ids = list.filter((d) => d.kind === "videoinput" && d.deviceId).map((d) => d.deviceId);
+      setDeviceIds(ids);
+      return ids;
     } catch {
-      setScanning(false);
-      setScanError(
-        "Tidak bisa menyalakan kamera belakang. Pastikan izin kamera aktif atau gunakan kolom kode QR manual."
-      );
+      return [];
     }
+  }, []);
+
+  const startScanner = useCallback(
+    async (mode: "environment" | "user", deviceId?: string | null) => {
+      setScanError(null);
+      await stopScanner();
+
+      try {
+        const { Html5Qrcode: Html5QrcodeCls } = await import("html5-qrcode");
+        const scanner = new Html5QrcodeCls(READER_ID);
+        scannerRef.current = scanner;
+        setScanning(true);
+
+        const cameraTarget: string | { facingMode: "environment" | "user" } = deviceId
+          ? deviceId
+          : { facingMode: mode };
+
+        await scanner.start(
+          cameraTarget,
+          { fps: 10, qrbox: { width: 240, height: 240 } },
+          (decodedText) => {
+            void stopScanner();
+            onScan(decodedText);
+          },
+          () => {
+            // ignore per-frame decode misses
+          }
+        );
+        void refreshDevices();
+      } catch {
+        setScanning(false);
+        setScanError(
+          "Tidak bisa menyalakan kamera ini. Coba ganti kamera atau gunakan Scanner 2D USB / input kode QR."
+        );
+      }
+    },
+    [stopScanner, onScan, refreshDevices]
+  );
+
+  async function handleSwitchCamera() {
+    const nextFacing: "environment" | "user" = facing === "environment" ? "user" : "environment";
+    const ids = deviceIds.length > 0 ? deviceIds : await refreshDevices();
+    setFacing(nextFacing);
+
+    if (ids.length > 1) {
+      const currentIdx = ids.findIndex((id) => id === activeDeviceId);
+      const nextId = ids[(currentIdx + 1) % ids.length];
+      setActiveDeviceId(nextId);
+      await startScanner(nextFacing, nextId);
+      return;
+    }
+
+    setActiveDeviceId(null);
+    await startScanner(nextFacing, null);
   }
 
   return (
@@ -84,19 +124,28 @@ export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
         {!scanning ? (
           <button
             type="button"
-            onClick={() => void startScanner()}
+            onClick={() => void startScanner(facing, activeDeviceId)}
             className="min-h-[52px] flex-1 rounded-lg bg-[#1D4ED8] px-5 py-3 text-base font-semibold text-white hover:bg-[#1E40AF]"
           >
             Buka Kamera Scan QR
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={() => void stopScanner()}
-            className="min-h-[52px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-5 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
-          >
-            Tutup Kamera Scanner
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => void handleSwitchCamera()}
+              className="min-h-[52px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+            >
+              Ganti Kamera ({facing === "environment" ? "Belakang" : "Depan"})
+            </button>
+            <button
+              type="button"
+              onClick={() => void stopScanner()}
+              className="min-h-[52px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+            >
+              Tutup Kamera Scanner
+            </button>
+          </>
         )}
       </div>
     </div>
