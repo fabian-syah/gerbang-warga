@@ -676,6 +676,67 @@ pub(crate) async fn write_audit_log(
     .await;
 }
 
+fn parse_dob_flexible(raw: &str) -> Option<chrono::NaiveDate> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    for fmt in ["%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d", "%Y/%m/%d"] {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(s, fmt) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+fn validate_adult_age_wib(extra: &serde_json::Value) -> Result<i32, (StatusCode, Json<ErrorBody>)> {
+    use chrono::Datelike;
+
+    let raw_dob = extra
+        .get("tanggal_lahir")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+
+    if raw_dob.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–40 tahun.",
+        ));
+    }
+
+    let dob = parse_dob_flexible(raw_dob).ok_or_else(|| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Format tanggal lahir tidak valid. Gunakan DD-MM-YYYY (contoh: 14-01-2002).",
+        )
+    })?;
+
+    let today_wib = (Utc::now() + chrono::Duration::hours(7)).date_naive();
+    let mut age = today_wib.year() - dob.year();
+    if (today_wib.month(), today_wib.day()) < (dob.month(), dob.day()) {
+        age -= 1;
+    }
+
+    if age < 0 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Tanggal lahir tidak boleh melebihi tanggal hari ini.",
+        ));
+    }
+
+    if !(17..=40).contains(&age) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Pendaftaran khusus untuk usia 17 sampai 40 tahun. Usia terdeteksi: {age} tahun."
+            ),
+        ));
+    }
+
+    Ok(age)
+}
+
 async fn insert_resident_inner(
     state: &AppState,
     body: ResidentReq,
@@ -693,6 +754,11 @@ async fn insert_resident_inner(
         return Err(api_error(StatusCode::BAD_REQUEST, "Nama wajib diisi"));
     }
     validate_nik(nik).map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    // Enforce adult age 17–40 years (WIB / UTC+7) on public registration endpoint
+    if registered_by.is_none() {
+        let _age = validate_adult_age_wib(&body.extra)?;
+    }
 
     let mut face_enc: Option<Vec<u8>> = None;
     let mut face_thumb_enc: Option<Vec<u8>> = None;

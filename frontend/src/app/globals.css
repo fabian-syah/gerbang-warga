@@ -84,6 +84,15 @@ textarea::placeholder {
   color: #111111;
 }
 
+.glass-ambient-bg {
+  background-color: #f4f7fb;
+  background-image:
+    radial-gradient(at 12% 10%, rgba(186, 230, 253, 0.55) 0px, transparent 52%),
+    radial-gradient(at 88% 12%, rgba(167, 243, 208, 0.45) 0px, transparent 50%),
+    radial-gradient(at 82% 88%, rgba(254, 243, 199, 0.55) 0px, transparent 55%),
+    radial-gradient(at 18% 85%, rgba(224, 242, 254, 0.5) 0px, transparent 50%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nb-btn,
   .nb-btn:hover,

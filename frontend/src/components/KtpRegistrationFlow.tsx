@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { ApiError, createResident, getOcrJob, getPetugasToken, getPublicConfig, submitOcrJob } from "@/lib/api";
+import { calculateAgeWib } from "@/lib/age";
+import { ApiError, createResident, getOcrJob, getPublicConfig, submitOcrJob } from "@/lib/api";
 import { downloadQrPng } from "@/lib/qr";
 import type { OcrResult, ResidentPayload, ResidentResponse } from "@/types/ocr";
 import { LiveFaceCamera } from "./LiveFaceCamera";
@@ -150,9 +151,14 @@ async function optimizeKtpForUpload(file: File): Promise<File> {
 
 interface KtpRegistrationFlowProps {
   mode?: "warga" | "petugas";
+  variant?: "glass" | "neobrutal";
 }
 
-export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps) {
+export function KtpRegistrationFlow({
+  mode = "warga",
+  variant,
+}: KtpRegistrationFlowProps) {
+  const isGlass = (variant ?? (mode === "warga" ? "glass" : "neobrutal")) === "glass";
   const [step, setStep] = useState<Step>("upload");
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -301,6 +307,21 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       setErrorMsg("Foto wajah langsung wajib diambil sebelum menyimpan data.");
       return;
     }
+    if (mode === "warga") {
+      const check = calculateAgeWib(form.tanggal_lahir ?? "");
+      if (check.status === "empty") {
+        setErrorMsg("Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–40 tahun.");
+        return;
+      }
+      if (check.status === "invalid") {
+        setErrorMsg(check.message);
+        return;
+      }
+      if (!check.eligible) {
+        setErrorMsg(check.message);
+        return;
+      }
+    }
 
     setSubmitting(true);
     setDuplicateNik(null);
@@ -381,82 +402,186 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
   }
 
   const stepIndex = step === "upload" ? 1 : step === "processing" ? 2 : step === "review" ? 3 : 4;
+  const ageCheck = calculateAgeWib(form.tanggal_lahir ?? "");
+  const isAgeBlocked =
+    mode === "warga"
+      ? ageCheck.status !== "ok" || !ageCheck.eligible
+      : ageCheck.status === "invalid" || (ageCheck.status === "ok" && !ageCheck.eligible);
+
+  const cardClass = isGlass
+    ? "rounded-3xl border border-white/70 bg-white/75 shadow-sm backdrop-blur-xl"
+    : "nb-card bg-white";
+  const inputClass = isGlass
+    ? "mt-1.5 min-h-[48px] w-full rounded-2xl border border-slate-200 bg-white/90 px-4 py-2.5 text-base font-medium text-slate-900 placeholder-slate-400 shadow-sm outline-none transition focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15"
+    : "nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]";
+  const primaryBtnClass = isGlass
+    ? "min-h-[52px] rounded-2xl bg-emerald-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
+    : "nb-btn min-h-[52px] bg-[#2FD27A] px-6 py-3 text-base font-extrabold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none";
+  const secondaryBtnClass = isGlass
+    ? "inline-flex min-h-[48px] items-center justify-center rounded-2xl border border-slate-200 bg-white/90 px-5 py-2.5 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-white"
+    : "nb-btn inline-flex min-h-[48px] items-center justify-center bg-white px-5 py-3 text-base font-extrabold text-[#111111]";
 
   return (
-    <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 sm:py-10">
-      <header className="nb-card mb-6 bg-white p-5 sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <span className="inline-block rounded-md border-2 border-[#111111] bg-[#FFC700] px-2.5 py-0.5 text-xs font-extrabold uppercase tracking-wide text-[#111111]">
-              Gerbang Warga
-            </span>
-            <h1 className="mt-2 font-display text-2xl font-extrabold text-[#111111] sm:text-3xl">
-              {mode === "petugas" ? "Daftarkan Warga Baru" : "Daftar Warga"}
+    <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
+      {isGlass ? (
+        <header className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Bento Header Card */}
+          <div className={`${cardClass} p-5 sm:p-6 lg:col-span-8`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-full border border-slate-200 bg-white/90 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-slate-700">
+                Gerbang Warga
+              </span>
+              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-xs font-semibold text-emerald-800">
+                Khusus Usia 17–40 Tahun
+              </span>
+            </div>
+            <h1 className="mt-3 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+              Pendaftaran Warga Dewasa
             </h1>
-            <p className="mt-1.5 text-base font-medium text-[#111111]/80">
-              Foto KTP untuk isi formulir otomatis, ambil foto wajah, lalu simpan untuk membuat tiket QR.
+            <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-slate-600 sm:text-base">
+              Foto e-KTP untuk mengisi formulir otomatis, periksa data & usia, lalu ambil selfie langsung untuk menerbitkan tiket QR.
             </p>
           </div>
 
-          <div className="shrink-0">
-            {mode === "petugas" ? (
-              <Link
-                href="/petugas"
-                className="nb-btn inline-flex min-h-[48px] w-full items-center justify-center bg-[#FFF6E0] px-4 py-2 text-base font-extrabold text-[#111111] sm:w-auto"
-              >
-                Kembali ke Dashboard
-              </Link>
-            ) : (
-              <Link
-                href="/cek-qr"
-                className="nb-btn inline-flex min-h-[48px] w-full items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111] sm:w-auto"
-              >
-                Lupa QR? Cek dengan NIK
-              </Link>
-            )}
+          {/* Bento Quick Action: Cek QR Saya */}
+          <div className={`${cardClass} flex flex-col justify-between gap-3 p-5 sm:p-6 lg:col-span-4`}>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Sudah Terdaftar?
+              </p>
+              <p className="mt-1 font-display text-lg font-bold text-slate-900">
+                Lupa atau kehilangan tiket QR?
+              </p>
+              <p className="mt-0.5 text-sm text-slate-600">
+                Unduh ulang QR dengan 16 digit NIK Anda.
+              </p>
+            </div>
+            <Link
+              href="/cek-qr"
+              className="inline-flex min-h-[46px] w-full items-center justify-center rounded-2xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"
+            >
+              Cek QR Saya
+            </Link>
           </div>
-        </div>
 
-        <nav aria-label="Langkah pendaftaran" className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          {[
-            { num: 1, label: "Foto KTP" },
-            { num: 2, label: "Baca Data" },
-            { num: 3, label: "Cek & Wajah" },
-            { num: 4, label: "Tiket QR" },
-          ].map((item) => {
-            const active = stepIndex === item.num;
-            const passed = stepIndex > item.num;
-            return (
+          {/* Bento Mini-Steps */}
+          <nav
+            aria-label="Langkah pendaftaran"
+            className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:col-span-12"
+          >
+            {[
+              { num: 1, label: "Foto e-KTP", desc: "Kamera / Galeri", active: stepIndex === 1 || stepIndex === 2, done: stepIndex > 2 },
+              { num: 2, label: "Cek Data & Usia", desc: "Usia 17–40 th", active: stepIndex === 3, done: stepIndex > 3 },
+              { num: 3, label: "Selfie Live", desc: "Terbitkan QR", active: stepIndex === 4, done: false },
+            ].map((item) => (
               <div
                 key={item.num}
-                className={`rounded-[10px] border-[3px] border-[#111111] px-3 py-2 text-sm font-extrabold ${
-                  active
-                    ? "bg-[#FFC700] text-[#111111] shadow-[3px_3px_0_#111111]"
-                    : passed
-                      ? "bg-[#2FD27A] text-[#111111]"
-                      : "bg-[#FFF6E0] text-[#111111]/65"
+                className={`rounded-2xl border px-3 py-2.5 backdrop-blur-md transition sm:px-4 sm:py-3 ${
+                  item.active
+                    ? "border-sky-300 bg-white/95 shadow-sm ring-2 ring-sky-500/15"
+                    : item.done
+                      ? "border-emerald-200 bg-emerald-50/80"
+                      : "border-white/70 bg-white/60"
                 }`}
               >
-                <span className="font-mono font-bold">{item.num}.</span> {item.label}
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold ${
+                      item.done
+                        ? "bg-emerald-600 text-white"
+                        : item.active
+                          ? "bg-slate-900 text-white"
+                          : "bg-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {item.num}
+                  </span>
+                  <span className="truncate text-xs font-bold text-slate-900 sm:text-sm">
+                    {item.label}
+                  </span>
+                </div>
+                <p className="mt-1 hidden text-xs text-slate-500 sm:block">{item.desc}</p>
               </div>
-            );
-          })}
-        </nav>
-      </header>
+            ))}
+          </nav>
+        </header>
+      ) : (
+        <header className="nb-card mb-6 bg-white p-5 sm:p-6">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <span className="inline-block rounded-md border-2 border-[#111111] bg-[#FFC700] px-2.5 py-0.5 text-xs font-extrabold uppercase tracking-wide text-[#111111]">
+                Gerbang Warga
+              </span>
+              <h1 className="mt-2 font-display text-2xl font-extrabold text-[#111111] sm:text-3xl">
+                {mode === "petugas" ? "Daftarkan Warga Baru" : "Daftar Warga"}
+              </h1>
+              <p className="mt-1.5 text-base font-medium text-[#111111]/80">
+                Foto KTP untuk isi formulir otomatis, ambil foto wajah, lalu simpan untuk membuat tiket QR.
+              </p>
+            </div>
+
+            <div className="shrink-0">
+              {mode === "petugas" ? (
+                <Link
+                  href="/petugas"
+                  className="nb-btn inline-flex min-h-[48px] w-full items-center justify-center bg-[#FFF6E0] px-4 py-2 text-base font-extrabold text-[#111111] sm:w-auto"
+                >
+                  Kembali ke Dashboard
+                </Link>
+              ) : (
+                <Link
+                  href="/cek-qr"
+                  className="nb-btn inline-flex min-h-[48px] w-full items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111] sm:w-auto"
+                >
+                  Lupa QR? Cek dengan NIK
+                </Link>
+              )}
+            </div>
+          </div>
+
+          <nav aria-label="Langkah pendaftaran" className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {[
+              { num: 1, label: "Foto KTP" },
+              { num: 2, label: "Baca Data" },
+              { num: 3, label: "Cek & Wajah" },
+              { num: 4, label: "Tiket QR" },
+            ].map((item) => {
+              const active = stepIndex === item.num;
+              const passed = stepIndex > item.num;
+              return (
+                <div
+                  key={item.num}
+                  className={`rounded-[10px] border-[3px] border-[#111111] px-3 py-2 text-sm font-extrabold ${
+                    active
+                      ? "bg-[#FFC700] text-[#111111] shadow-[3px_3px_0_#111111]"
+                      : passed
+                        ? "bg-[#2FD27A] text-[#111111]"
+                        : "bg-[#FFF6E0] text-[#111111]/65"
+                  }`}
+                >
+                  <span className="font-mono font-bold">{item.num}.</span> {item.label}
+                </div>
+              );
+            })}
+          </nav>
+        </header>
+      )}
 
       {errorMsg && (
         <div
           role="alert"
-          className="mb-6 space-y-2 rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-5 py-4 text-base font-bold text-white shadow-[4px_4px_0_#111111]"
+          className={
+            isGlass
+              ? "mb-5 space-y-2 rounded-2xl border border-rose-200 bg-rose-50/90 px-5 py-4 text-sm font-semibold text-rose-800 backdrop-blur-md"
+              : "mb-6 space-y-2 rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-5 py-4 text-base font-bold text-white shadow-[4px_4px_0_#111111]"
+          }
         >
-          <p className={bannedInfo ? "text-lg font-extrabold" : ""}>
-            {errorMsg}
-          </p>
+          <p className={bannedInfo ? "text-base font-bold" : ""}>{errorMsg}</p>
           {bannedInfo && (
-            <div className="space-y-1 text-base">
+            <div className="space-y-1 text-sm">
               <p>
                 Terdeteksi lewat:{" "}
-                <span className="font-extrabold uppercase">
+                <span className="font-bold uppercase">
                   {bannedInfo.matchedBy === "both"
                     ? "NIK & Wajah"
                     : bannedInfo.matchedBy === "face"
@@ -465,7 +590,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 </span>
               </p>
               <p>
-                Alasan Ban: <span className="font-extrabold">{bannedInfo.reason}</span>
+                Alasan Ban: <span className="font-bold">{bannedInfo.reason}</span>
               </p>
             </div>
           )}
@@ -476,7 +601,11 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                   ? `/petugas?nik=${encodeURIComponent(duplicateNik)}`
                   : `/cek-qr?nik=${encodeURIComponent(duplicateNik)}`
               }
-              className="nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111]"
+              className={
+                isGlass
+                  ? "inline-flex min-h-[44px] items-center justify-center rounded-2xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
+                  : "nb-btn inline-flex min-h-[48px] items-center justify-center bg-[#FFC700] px-4 py-2 text-base font-extrabold text-[#111111]"
+              }
             >
               Cek & Download QR dengan NIK Ini
             </Link>
@@ -485,14 +614,14 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       )}
 
       {step === "upload" && (
-        <section className="nb-card bg-white p-5 sm:p-6">
+        <section className={`${cardClass} p-5 sm:p-7`}>
           <div className="space-y-5">
             <div>
-              <h2 className="font-display text-xl font-extrabold text-[#111111]">
-                1. Foto atau Pilih Gambar KTP
+              <h2 className="font-display text-xl font-bold text-slate-900">
+                1. Foto atau Pilih Gambar e-KTP
               </h2>
-              <p className="mt-1 text-base font-medium text-[#111111]/80">
-                Pastikan KTP berada di tempat terang, seluruh bagian masuk bingkai, dan tulisan terbaca jelas.
+              <p className="mt-1 text-sm leading-relaxed text-slate-600 sm:text-base">
+                Pastikan e-KTP berada di tempat terang, seluruh bagian masuk bingkai, dan tulisan terbaca jelas.
               </p>
             </div>
 
@@ -508,7 +637,11 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
               />
               <label
                 htmlFor="ktp-camera-input"
-                className="nb-btn flex min-h-[56px] cursor-pointer items-center justify-center bg-[#4D7CFF] px-5 py-3 text-center text-base font-extrabold text-white"
+                className={
+                  isGlass
+                    ? "flex min-h-[56px] cursor-pointer items-center justify-center rounded-2xl bg-slate-900 px-5 py-3 text-center text-base font-semibold text-white shadow-sm transition hover:bg-slate-800"
+                    : "nb-btn flex min-h-[56px] cursor-pointer items-center justify-center bg-[#4D7CFF] px-5 py-3 text-center text-base font-extrabold text-white"
+                }
               >
                 Foto KTP (Kamera Belakang)
               </label>
@@ -523,69 +656,80 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
               />
               <label
                 htmlFor="ktp-gallery-input"
-                className="nb-btn flex min-h-[56px] cursor-pointer items-center justify-center bg-white px-5 py-3 text-center text-base font-extrabold text-[#111111]"
+                className={
+                  isGlass
+                    ? "flex min-h-[56px] cursor-pointer items-center justify-center rounded-2xl border border-slate-200 bg-white/90 px-5 py-3 text-center text-base font-semibold text-slate-800 shadow-sm transition hover:bg-white"
+                    : "nb-btn flex min-h-[56px] cursor-pointer items-center justify-center bg-white px-5 py-3 text-center text-base font-extrabold text-[#111111]"
+                }
               >
                 Pilih File / Galeri
               </label>
             </div>
 
             {previewUrl && (
-              <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-3">
-                <p className="mb-2 text-sm font-bold text-[#111111]">
+              <div
+                className={
+                  isGlass
+                    ? "rounded-2xl border border-slate-200 bg-white/80 p-3"
+                    : "rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-3"
+                }
+              >
+                <p className="mb-2 text-sm font-semibold text-slate-700">
                   Pratinjau KTP terpilih ({file?.name})
                 </p>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={previewUrl}
                   alt="Pratinjau KTP"
-                  className="max-h-72 w-full rounded-[10px] border-[2px] border-[#111111] bg-white object-contain"
+                  className={
+                    isGlass
+                      ? "max-h-72 w-full rounded-xl border border-slate-200 bg-white object-contain"
+                      : "max-h-72 w-full rounded-[10px] border-[2px] border-[#111111] bg-white object-contain"
+                  }
                 />
               </div>
             )}
 
-            <label className="flex cursor-pointer items-start gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4 text-base font-semibold text-[#111111]">
+            <label
+              className={
+                isGlass
+                  ? "flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-white/80 p-4 text-sm font-medium text-slate-700 sm:text-base"
+                  : "flex cursor-pointer items-start gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4 text-base font-semibold text-[#111111]"
+              }
+            >
               <input
                 type="checkbox"
                 checked={consent}
                 onChange={(e) => setConsent(e.target.checked)}
-                className="mt-1 h-5 w-5 shrink-0 accent-[#111111]"
+                className="mt-1 h-5 w-5 shrink-0 accent-emerald-600"
               />
               <span>
-                Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga.
+                Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga (khusus usia 17–40 tahun).
               </span>
             </label>
-
-            {errorMsg && (
-              <div
-                role="alert"
-                className="rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-4 py-3 text-base font-bold text-white shadow-[4px_4px_0_#111111]"
-              >
-                {errorMsg}
-              </div>
-            )}
 
             <button
               type="button"
               disabled={!file || !consent || submitting}
               onClick={handleProcessKtp}
-              className="nb-btn min-h-[56px] w-full bg-[#2FD27A] px-6 py-3 text-lg font-extrabold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none"
+              className={`${primaryBtnClass} w-full`}
             >
-              {submitting ? "Mengirim Foto KTP..." : "Proses KTP"}
+              {submitting ? "Mengirim Foto KTP..." : "Proses e-KTP"}
             </button>
           </div>
         </section>
       )}
 
       {step === "processing" && (
-        <section className="nb-card bg-white p-6 sm:p-8">
-          <h2 className="font-display text-xl font-extrabold text-[#111111]">
-            Membaca data dari foto KTP...
+        <section className={`${cardClass} p-6 sm:p-8`}>
+          <h2 className="font-display text-xl font-bold text-slate-900">
+            Membaca data dari foto e-KTP...
           </h2>
-          <p className="mt-2 text-base font-medium text-[#111111]/80">
+          <p className="mt-2 text-sm text-slate-600 sm:text-base">
             Mohon tunggu sebentar. Sistem sedang mengisi formulir otomatis dari foto Anda.
           </p>
           {jobId && (
-            <p className="mt-3 font-mono text-sm font-bold text-[#475569]">
+            <p className="mt-3 font-mono text-xs font-semibold text-slate-500">
               ID Proses: {jobId}
             </p>
           )}
@@ -593,7 +737,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
             <button
               type="button"
               onClick={handleCancelProcessing}
-              className="nb-btn min-h-[48px] bg-white px-5 py-2 text-base font-extrabold text-[#111111]"
+              className={secondaryBtnClass}
             >
               Batal / Unggah Ulang
             </button>
@@ -602,25 +746,35 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       )}
 
       {step === "review" && (
-        <section className="space-y-6">
+        <section className="space-y-5">
           {ocrWarnings.length > 0 && (
-            <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] px-5 py-4 text-base font-bold text-[#111111] shadow-[4px_4px_0_#111111]">
+            <div
+              className={
+                isGlass
+                  ? "rounded-2xl border border-amber-200 bg-amber-50/90 px-5 py-3.5 text-sm font-semibold text-amber-900 backdrop-blur-md"
+                  : "rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] px-5 py-4 text-base font-bold text-[#111111] shadow-[4px_4px_0_#111111]"
+              }
+            >
               Sebagian data belum terbaca otomatis. Silakan periksa dan lengkapi kolom yang kosong.
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             {previewUrl && (
               <div className="lg:col-span-5">
-                <div className="nb-card bg-white p-4">
+                <div className={`${cardClass} p-4`}>
                   <div className="flex items-center justify-between lg:mb-3">
-                    <span className="font-display text-base font-extrabold text-[#111111]">
-                      Foto KTP
+                    <span className="font-display text-base font-bold text-slate-900">
+                      Foto e-KTP
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowPhotoOnMobile((v) => !v)}
-                      className="nb-btn min-h-[40px] bg-[#FFF6E0] px-3 text-sm font-extrabold text-[#111111] lg:hidden"
+                      className={
+                        isGlass
+                          ? "min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 lg:hidden"
+                          : "nb-btn min-h-[40px] bg-[#FFF6E0] px-3 text-sm font-extrabold text-[#111111] lg:hidden"
+                      }
                     >
                       {showPhotoOnMobile ? "Sembunyikan" : "Tampilkan"}
                     </button>
@@ -630,7 +784,11 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     <img
                       src={previewUrl}
                       alt="Foto KTP untuk verifikasi"
-                      className="w-full rounded-[10px] border-[2px] border-[#111111] object-contain"
+                      className={
+                        isGlass
+                          ? "w-full rounded-2xl border border-slate-200 object-contain"
+                          : "w-full rounded-[10px] border-[2px] border-[#111111] object-contain"
+                      }
                     />
                   </div>
                 </div>
@@ -639,13 +797,13 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
 
             <form
               onSubmit={handleSaveResident}
-              className={`${previewUrl ? "lg:col-span-7" : "lg:col-span-12"} nb-card space-y-6 bg-white p-5 sm:p-6`}
+              className={`${previewUrl ? "lg:col-span-7" : "lg:col-span-12"} ${cardClass} space-y-6 p-5 sm:p-6`}
             >
               <div>
-                <h2 className="font-display text-xl font-extrabold text-[#111111]">
-                  Periksa Data KTP
+                <h2 className="font-display text-xl font-bold text-slate-900">
+                  Periksa Data e-KTP & Usia
                 </h2>
-                <p className="mt-1 text-base font-medium text-[#111111]/80">
+                <p className="mt-1 text-sm text-slate-600 sm:text-base">
                   Semua kolom dapat diubah jika ada huruf yang kurang tepat.
                 </p>
               </div>
@@ -655,6 +813,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                   label="NIK (16 digit)"
                   required
                   mono
+                  isGlass={isGlass}
                   value={form.nik}
                   onChange={(v) => updateField("nik", v)}
                   placeholder="317205..."
@@ -663,33 +822,54 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 <FieldInput
                   label="Nama Lengkap"
                   required
+                  isGlass={isGlass}
                   value={form.nama}
                   onChange={(v) => updateField("nama", v)}
                   emptyHint={!form.nama}
                 />
                 <FieldInput
                   label="Tempat Lahir"
+                  isGlass={isGlass}
                   value={form.tempat_lahir ?? ""}
                   onChange={(v) => updateField("tempat_lahir", v)}
                   emptyHint={!form.tempat_lahir}
                 />
-                <FieldInput
-                  label="Tanggal Lahir"
-                  mono
-                  value={form.tanggal_lahir ?? ""}
-                  onChange={(v) => updateField("tanggal_lahir", v)}
-                  placeholder="DD-MM-YYYY"
-                  emptyHint={!form.tanggal_lahir}
-                />
 
                 <div>
-                  <label className="block text-base font-bold text-[#111111]">
+                  <FieldInput
+                    label="Tanggal Lahir"
+                    required={mode === "warga"}
+                    mono
+                    isGlass={isGlass}
+                    value={form.tanggal_lahir ?? ""}
+                    onChange={(v) => updateField("tanggal_lahir", v)}
+                    placeholder="DD-MM-YYYY"
+                    emptyHint={!form.tanggal_lahir}
+                  />
+                  {ageCheck.status === "ok" && ageCheck.eligible && (
+                    <p className="mt-1.5 inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+                      {ageCheck.message}
+                    </p>
+                  )}
+                  {(ageCheck.status === "invalid" ||
+                    (ageCheck.status === "ok" && !ageCheck.eligible)) && (
+                    <p
+                      role="alert"
+                      className="mt-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800"
+                    >
+                      {ageCheck.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 sm:text-base">
                     Jenis Kelamin
                   </label>
                   <select
                     value={form.jenis_kelamin ?? ""}
                     onChange={(e) => updateField("jenis_kelamin", e.target.value)}
-                    className="nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
+                    className={inputClass}
                   >
                     <option value="">Pilih jenis kelamin</option>
                     {JENIS_KELAMIN_OPTIONS.map((opt) => (
@@ -699,7 +879,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     ))}
                   </select>
                   {!form.jenis_kelamin && (
-                    <p className="mt-1 text-sm font-medium text-[#64748B]">
+                    <p className="mt-1 text-xs font-medium text-slate-500">
                       Belum terbaca, silakan isi manual
                     </p>
                   )}
@@ -708,6 +888,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 <FieldInput
                   label="RT / RW"
                   mono
+                  isGlass={isGlass}
                   value={form.rt_rw ?? ""}
                   onChange={(v) => updateField("rt_rw", v)}
                   placeholder="000/000"
@@ -717,6 +898,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 <div className="sm:col-span-2">
                   <FieldInput
                     label="Alamat"
+                    isGlass={isGlass}
                     value={form.alamat ?? ""}
                     onChange={(v) => updateField("alamat", v)}
                     emptyHint={!form.alamat}
@@ -725,25 +907,27 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
 
                 <FieldInput
                   label="Kelurahan / Desa"
+                  isGlass={isGlass}
                   value={form.kel_desa ?? ""}
                   onChange={(v) => updateField("kel_desa", v)}
                   emptyHint={!form.kel_desa}
                 />
                 <FieldInput
                   label="Kecamatan"
+                  isGlass={isGlass}
                   value={form.kecamatan ?? ""}
                   onChange={(v) => updateField("kecamatan", v)}
                   emptyHint={!form.kecamatan}
                 />
 
                 <div>
-                  <label className="block text-base font-bold text-[#111111]">
+                  <label className="block text-sm font-semibold text-slate-800 sm:text-base">
                     Agama
                   </label>
                   <select
                     value={form.agama ?? ""}
                     onChange={(e) => updateField("agama", e.target.value)}
-                    className="nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
+                    className={inputClass}
                   >
                     <option value="">Pilih agama</option>
                     {AGAMA_OPTIONS.map((opt) => (
@@ -753,20 +937,20 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     ))}
                   </select>
                   {!form.agama && (
-                    <p className="mt-1 text-sm font-medium text-[#64748B]">
+                    <p className="mt-1 text-xs font-medium text-slate-500">
                       Belum terbaca, silakan isi manual
                     </p>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-base font-bold text-[#111111]">
+                  <label className="block text-sm font-semibold text-slate-800 sm:text-base">
                     Status Perkawinan
                   </label>
                   <select
                     value={form.status_perkawinan ?? ""}
                     onChange={(e) => updateField("status_perkawinan", e.target.value)}
-                    className="nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
+                    className={inputClass}
                   >
                     <option value="">Pilih status perkawinan</option>
                     {STATUS_PERKAWINAN_OPTIONS.map((opt) => (
@@ -776,7 +960,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                     ))}
                   </select>
                   {!form.status_perkawinan && (
-                    <p className="mt-1 text-sm font-medium text-[#64748B]">
+                    <p className="mt-1 text-xs font-medium text-slate-500">
                       Belum terbaca, silakan isi manual
                     </p>
                   )}
@@ -785,6 +969,7 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 <div className="sm:col-span-2">
                   <FieldInput
                     label="Pekerjaan"
+                    isGlass={isGlass}
                     value={form.pekerjaan ?? ""}
                     onChange={(v) => updateField("pekerjaan", v)}
                     emptyHint={!form.pekerjaan}
@@ -792,7 +977,13 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 </div>
               </div>
 
-              <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4">
+              <div
+                className={
+                  isGlass
+                    ? "rounded-2xl border border-slate-200 bg-white/80 p-4"
+                    : "rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4"
+                }
+              >
                 <LiveFaceCamera
                   value={facePhoto}
                   onChange={setFacePhoto}
@@ -802,18 +993,24 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
                 />
               </div>
 
-              <div className="flex flex-col gap-3 border-t-[3px] border-dashed border-[#111111] pt-5 sm:flex-row sm:justify-between">
+              <div
+                className={
+                  isGlass
+                    ? "flex flex-col gap-3 border-t border-slate-200/80 pt-5 sm:flex-row sm:justify-between"
+                    : "flex flex-col gap-3 border-t-[3px] border-dashed border-[#111111] pt-5 sm:flex-row sm:justify-between"
+                }
+              >
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="nb-btn min-h-[52px] bg-white px-5 py-3 text-base font-extrabold text-[#111111]"
+                  className={secondaryBtnClass}
                 >
                   Unggah Ulang
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
-                  className="nb-btn min-h-[52px] bg-[#2FD27A] px-6 py-3 text-base font-extrabold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none"
+                  disabled={submitting || isAgeBlocked}
+                  className={primaryBtnClass}
                 >
                   {submitting ? "Menyimpan..." : "Simpan & Buat QR"}
                 </button>
@@ -824,47 +1021,69 @@ export function KtpRegistrationFlow({ mode = "warga" }: KtpRegistrationFlowProps
       )}
 
       {step === "ticket" && ticket && (
-        <section className="mx-auto max-w-md rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-6 text-center shadow-[6px_6px_0_#111111] sm:p-8">
-          <span className="inline-block rounded-md border-2 border-[#111111] bg-[#2FD27A] px-3 py-1 text-xs font-extrabold uppercase text-[#111111]">
+        <section
+          className={
+            isGlass
+              ? "mx-auto max-w-md rounded-3xl border border-white/80 bg-white/85 p-6 text-center shadow-lg backdrop-blur-xl sm:p-8"
+              : "mx-auto max-w-md rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-6 text-center shadow-[6px_6px_0_#111111] sm:p-8"
+          }
+        >
+          <span
+            className={
+              isGlass
+                ? "inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-emerald-800"
+                : "inline-block rounded-md border-2 border-[#111111] bg-[#2FD27A] px-3 py-1 text-xs font-extrabold uppercase text-[#111111]"
+            }
+          >
             Pendaftaran Berhasil
           </span>
-          <h2 className="mt-3 font-display text-2xl font-extrabold text-[#111111]">
+          <h2 className="mt-3 font-display text-2xl font-bold text-slate-900">
             Tiket QR Warga
           </h2>
-          <p className="mt-2 text-base font-semibold text-[#111111]/85">
+          <p className="mt-2 text-sm text-slate-600 sm:text-base">
             Simpan atau screenshot halaman ini, lalu tunjukkan ke petugas saat masuk.
           </p>
 
-          <div className="my-5 border-t-[3px] border-dashed border-[#111111]" />
-
           {qrDataUrl && (
-            <div className="my-4 inline-block rounded-[12px] border-[3px] border-[#111111] bg-white p-4">
+            <div
+              className={
+                isGlass
+                  ? "my-5 inline-block rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                  : "my-4 inline-block rounded-[12px] border-[3px] border-[#111111] bg-white p-4"
+              }
+            >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={qrDataUrl} alt="Kode QR Tiket Warga" className="h-60 w-60" />
             </div>
           )}
 
-          <div className="space-y-1 rounded-[12px] border-[3px] border-[#111111] bg-white p-4 text-left">
-            <p className="text-xs font-bold uppercase text-[#475569]">Nama</p>
-            <p className="text-lg font-extrabold text-[#111111]">{ticket.nama}</p>
-            <p className="pt-2 text-xs font-bold uppercase text-[#475569]">NIK</p>
-            <p className="font-mono text-base font-bold text-[#111111]">{ticket.nik_masked}</p>
-            <p className="pt-2 text-xs font-bold uppercase text-[#475569]">Kode Tiket</p>
-            <p className="font-mono text-sm font-bold text-[#475569]">{ticket.qr_token}</p>
+          <div
+            className={
+              isGlass
+                ? "space-y-1 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-left"
+                : "space-y-1 rounded-[12px] border-[3px] border-[#111111] bg-white p-4 text-left"
+            }
+          >
+            <p className="text-xs font-semibold uppercase text-slate-500">Nama</p>
+            <p className="text-lg font-bold text-slate-900">{ticket.nama}</p>
+            <p className="pt-2 text-xs font-semibold uppercase text-slate-500">NIK</p>
+            <p className="font-mono text-base font-bold text-slate-900">{ticket.nik_masked}</p>
+            <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Kode Tiket</p>
+            <p className="font-mono text-sm font-semibold text-slate-600">{ticket.qr_token}</p>
           </div>
 
           <div className="mt-6 flex flex-col gap-3">
             <button
               type="button"
               onClick={() => void downloadQrPng(ticket.qr_token, ticket.nama)}
-              className="nb-btn min-h-[52px] w-full bg-[#2FD27A] px-5 py-3 text-base font-extrabold text-[#111111]"
+              className={`${primaryBtnClass} w-full`}
             >
               Download QR (PNG)
             </button>
             <button
               type="button"
               onClick={handleReset}
-              className="nb-btn min-h-[52px] w-full bg-white px-5 py-3 text-base font-extrabold text-[#111111]"
+              className={`${secondaryBtnClass} w-full`}
             >
               Daftar Warga Lain
             </button>
@@ -889,6 +1108,7 @@ interface FieldInputProps {
   onChange: (value: string) => void;
   required?: boolean;
   mono?: boolean;
+  isGlass?: boolean;
   placeholder?: string;
   emptyHint?: boolean;
 }
@@ -899,26 +1119,29 @@ function FieldInput({
   onChange,
   required,
   mono,
+  isGlass,
   placeholder,
   emptyHint,
 }: FieldInputProps) {
   return (
     <div>
-      <label className="block text-base font-bold text-[#111111]">
+      <label className="block text-sm font-semibold text-slate-800 sm:text-base">
         {label}
-        {required && <span className="ml-1 text-[#FF4D4D]">*</span>}
+        {required && <span className="ml-1 text-rose-500">*</span>}
       </label>
       <input
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700] ${
-          mono ? "font-mono font-bold" : ""
-        }`}
+        className={`${
+          isGlass
+            ? "mt-1.5 min-h-[48px] w-full rounded-2xl border border-slate-200 bg-white/90 px-4 py-2.5 text-base font-medium text-slate-900 placeholder-slate-400 shadow-sm outline-none transition focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15"
+            : "nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
+        } ${mono ? "font-mono font-bold" : ""}`}
       />
       {emptyHint && (
-        <p className="mt-1 text-sm font-medium text-[#64748B]">
+        <p className="mt-1 text-xs font-medium text-slate-500">
           Belum terbaca, silakan isi manual
         </p>
       )}

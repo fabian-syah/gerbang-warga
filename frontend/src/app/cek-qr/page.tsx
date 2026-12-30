@@ -55,23 +55,32 @@ function CekQrContent() {
   }
 
   return (
-    <main className="min-h-screen bg-[#FFF6E0] px-4 py-8 sm:px-6 sm:py-12">
-      <div className="mx-auto w-full max-w-md space-y-6">
-        <div className="nb-card bg-white p-6 sm:p-8">
-          <span className="inline-block rounded-md border-2 border-[#111111] bg-[#FFC700] px-2.5 py-0.5 text-xs font-extrabold uppercase tracking-wide text-[#111111]">
-            Gerbang Warga
-          </span>
-          <h1 className="mt-2 font-display text-2xl font-extrabold text-[#111111]">
+    <main className="glass-ambient-bg min-h-screen px-4 py-8 sm:px-6 sm:py-12">
+      <div className="mx-auto w-full max-w-lg space-y-4">
+        <div className="rounded-3xl border border-white/70 bg-white/75 p-6 shadow-sm backdrop-blur-xl sm:p-8">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center rounded-full border border-slate-200 bg-white/90 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-slate-700">
+              Gerbang Warga
+            </span>
+            <Link
+              href="/"
+              className="inline-flex min-h-[36px] items-center rounded-full border border-slate-200 bg-white/90 px-3.5 text-xs font-semibold text-slate-700 transition hover:bg-white"
+            >
+              Form Pendaftaran
+            </Link>
+          </div>
+
+          <h1 className="mt-4 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Cek & Download QR
           </h1>
-          <p className="mt-1.5 text-base font-medium text-[#111111]/80">
-            Lupa tiket QR Anda? Masukkan 16 digit NIK yang sudah terdaftar untuk mengunduh ulang QR (khusus dewasa).
+          <p className="mt-1.5 text-sm leading-relaxed text-slate-600 sm:text-base">
+            Lupa tiket QR Anda? Masukkan 16 digit NIK yang sudah terdaftar untuk mengunduh ulang QR (khusus warga dewasa).
           </p>
 
           {errorMsg && (
             <div
               role="alert"
-              className="mt-5 rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-4 py-3 text-base font-bold text-white"
+              className="mt-5 rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3 text-sm font-semibold text-rose-800"
             >
               {errorMsg}
             </div>
@@ -79,7 +88,7 @@ function CekQrContent() {
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <div>
-              <label htmlFor="nik-input" className="block text-base font-bold text-[#111111]">
+              <label htmlFor="nik-input" className="block text-sm font-semibold text-slate-800">
                 NIK (16 digit)
               </label>
               <input
@@ -91,31 +100,29 @@ function CekQrContent() {
                 value={nik}
                 onChange={(e) => setNik(e.target.value.replace(/\D/g, ""))}
                 placeholder="317205..."
-                className="nb-input mt-1.5 w-full px-4 py-2.5 font-mono text-base font-bold focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
+                className="mt-1.5 min-h-[48px] w-full rounded-2xl border border-slate-200 bg-white/90 px-4 py-2.5 font-mono text-base font-semibold text-slate-900 placeholder-slate-400 shadow-sm outline-none transition focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15"
               />
             </div>
 
             <button
               type="submit"
               disabled={busy}
-              className="nb-btn min-h-[52px] w-full bg-[#4D7CFF] px-5 py-3 text-base font-extrabold text-white disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none"
+              className="min-h-[50px] w-full rounded-2xl bg-slate-900 px-5 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
             >
               {busy ? "Mencari..." : "Tampilkan QR Saya"}
             </button>
           </form>
 
           {result && (
-            <div className="mt-6 rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-5 text-center shadow-[4px_4px_0_#111111]">
-              <p className="text-xs font-extrabold uppercase text-[#111111]/80">
+            <div className="mt-6 rounded-3xl border border-emerald-200/80 bg-emerald-50/75 p-5 text-center backdrop-blur-md">
+              <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">
                 Nama (tersamar demi privasi)
               </p>
-              <p className="mt-1 font-display text-xl font-extrabold text-[#111111]">
+              <p className="mt-1 font-display text-xl font-bold text-slate-900">
                 {result.nama_masked}
               </p>
 
-              <div className="my-4 border-t-[3px] border-dashed border-[#111111]" />
-
-              <div className="my-4 inline-block rounded-[12px] border-[3px] border-[#111111] bg-white p-3">
+              <div className="my-4 inline-block rounded-2xl border border-white bg-white p-3 shadow-sm">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={result.qr_img} alt="Tiket QR Warga" className="h-56 w-56" />
               </div>
@@ -123,19 +130,19 @@ function CekQrContent() {
               <button
                 type="button"
                 onClick={() => void downloadQrPng(result.qr_token, result.nama_masked)}
-                className="nb-btn min-h-[52px] w-full bg-[#2FD27A] px-5 py-3 text-base font-extrabold text-[#111111]"
+                className="min-h-[50px] w-full rounded-2xl bg-emerald-600 px-5 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700"
               >
                 Download QR (PNG)
               </button>
             </div>
           )}
 
-          <div className="mt-6 border-t-[3px] border-dashed border-[#111111] pt-4 text-center">
+          <div className="mt-6 border-t border-slate-200/80 pt-4 text-center">
             <Link
               href="/"
-              className="inline-flex min-h-[48px] items-center justify-center text-base font-bold text-[#111111] hover:underline"
+              className="inline-flex min-h-[44px] items-center justify-center text-sm font-semibold text-slate-700 transition hover:text-slate-900 hover:underline"
             >
-              Kembali ke Beranda
+              Kembali ke Halaman Daftar
             </Link>
           </div>
         </div>
@@ -148,8 +155,8 @@ export default function CekQrPage() {
   return (
     <Suspense
       fallback={
-        <main className="flex min-h-screen items-center justify-center bg-[#FFF6E0] px-4 py-12">
-          <div className="nb-card bg-white px-6 py-4 text-base font-bold text-[#111111]">
+        <main className="glass-ambient-bg flex min-h-screen items-center justify-center px-4 py-12">
+          <div className="rounded-3xl border border-white/70 bg-white/75 px-6 py-4 text-sm font-semibold text-slate-700 shadow-sm backdrop-blur-xl">
             Memuat halaman...
           </div>
         </main>
