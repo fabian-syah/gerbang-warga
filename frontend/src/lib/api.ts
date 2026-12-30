@@ -321,7 +321,14 @@ export async function checkinWarga(
   wargaId: string,
   catatan?: string,
   nomorUndian?: string
-): Promise<void> {
+): Promise<{
+  id: string;
+  warga_id: string;
+  status: string;
+  nomor_undian: string | null;
+  waktu_masuk: string;
+  petugas_nama?: string;
+}> {
   try {
     const res = await fetch(
       `${API_BASE_URL}/api/v1/petugas/warga/${encodeURIComponent(wargaId)}/checkin`,
@@ -336,6 +343,14 @@ export async function checkinWarga(
       }
     );
     if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as {
+      id: string;
+      warga_id: string;
+      status: string;
+      nomor_undian: string | null;
+      waktu_masuk: string;
+      petugas_nama?: string;
+    };
   } catch (err) {
     handleNetworkError(err);
   }
@@ -518,7 +533,7 @@ export async function adminCreatePetugas(
 export async function adminUpdatePetugas(
   _token: string,
   id: string,
-  payload: { nama?: string; password?: string; role?: StaffRole; booth_name?: string }
+  payload: { username?: string; nama?: string; password?: string; role?: StaffRole; booth_name?: string }
 ): Promise<void> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/petugas/${encodeURIComponent(id)}`, {

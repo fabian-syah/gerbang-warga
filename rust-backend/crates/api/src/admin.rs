@@ -256,6 +256,8 @@ pub(crate) async fn admin_create_petugas(
 
 #[derive(Deserialize)]
 pub(crate) struct UpdatePetugasReq {
+    #[serde(default)]
+    username: Option<String>,
     nama: String,
     role: String,
     #[serde(default)]
@@ -272,6 +274,11 @@ pub(crate) async fn admin_update_petugas(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, _) = require_admin(&state, &headers).await?;
 
+    let username: Option<String> = body
+        .username
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
     let nama = body.nama.trim();
     let role = body.role.trim().to_lowercase();
     let booth_name: Option<String> = body
@@ -302,8 +309,9 @@ pub(crate) async fn admin_update_petugas(
                 .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal hash password"))?,
         );
         sqlx::query(
-            "UPDATE petugas SET nama = $1, role = $2, booth_name = $3, password_hash = $4 WHERE id = $5",
+            "UPDATE petugas SET username = COALESCE($1, username), nama = $2, role = $3, booth_name = $4, password_hash = $5 WHERE id = $6",
         )
+            .bind(&username)
             .bind(nama)
             .bind(&role)
             .bind(&booth_name)
@@ -312,18 +320,31 @@ pub(crate) async fn admin_update_petugas(
             .execute(&state.db)
             .await
     } else {
-        sqlx::query("UPDATE petugas SET nama = $1, role = $2, booth_name = $3 WHERE id = $4")
+        sqlx::query(
+            "UPDATE petugas SET username = COALESCE($1, username), nama = $2, role = $3, booth_name = $4 WHERE id = $5",
+        )
+            .bind(&username)
             .bind(nama)
             .bind(&role)
             .bind(&booth_name)
             .bind(id)
             .execute(&state.db)
             .await
-    }
-    .map_err(|e| {
-        error!("admin update petugas error: {}", e);
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memperbarui petugas")
-    })?;
+    };
+
+    let res = match res {
+        Ok(r) => r,
+        Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
+            return Err(api_error(StatusCode::CONFLICT, "Username sudah digunakan"));
+        }
+        Err(e) => {
+            error!("admin update petugas error: {}", e);
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Gagal memperbarui petugas",
+            ));
+        }
+    };
 
     if res.rows_affected() == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Petugas tidak ditemukan"));
@@ -1264,7 +1285,7 @@ pub(crate) async fn petugas_my_warga_detail(
         }
     }
 
-    lookup_warga_inner(&state, &id.to_string()).await
+    lookup_warga_inner(&state, &id.to_string(), true).await
 }
 
 // --- Admin: Undian ---

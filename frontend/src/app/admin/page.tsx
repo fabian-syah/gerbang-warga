@@ -367,6 +367,7 @@ export default function AdminDashboardPage() {
         setSuccessMsg("Akun petugas berhasil ditambahkan.");
       } else if (petugasModal.id) {
         await adminUpdatePetugas(token, petugasModal.id, {
+          username: petugasModal.username.trim() || undefined,
           nama: petugasModal.nama,
           role: petugasModal.role,
           booth_name: petugasModal.role === "booth" ? petugasModal.booth_name.trim() || undefined : undefined,
@@ -1454,19 +1455,17 @@ export default function AdminDashboardPage() {
             <h2 className="text-xl font-bold text-[#111111]">
               {petugasModal.mode === "create" ? "Tambah Petugas" : "Edit Akun Petugas"}
             </h2>
-            {petugasModal.mode === "create" && (
-              <div>
-                <label className="block text-sm font-medium text-[#111111]">Username</label>
-                <input
-                  required
-                  value={petugasModal.username}
-                  onChange={(e) =>
-                    setPetugasModal({ ...petugasModal, username: e.target.value })
-                  }
-                  className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111] placeholder-[#64748B]"
-                />
-              </div>
-            )}
+            <div>
+              <label className="block text-sm font-medium text-[#111111]">Username</label>
+              <input
+                required
+                value={petugasModal.username}
+                onChange={(e) =>
+                  setPetugasModal({ ...petugasModal, username: e.target.value })
+                }
+                className="mt-1 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-base text-[#111111] placeholder-[#64748B]"
+              />
+            </div>
             <div>
               <label className="block text-sm font-medium text-[#111111]">Nama</label>
               <input

@@ -1611,36 +1611,40 @@ struct KunjunganItem {
 async fn lookup_warga_inner(
     state: &AppState,
     key: &str,
+    include_ktp_photo: bool,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $3 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE id = $1 OR qr_token = $2",
         )
         .bind(uuid_val)
         .bind(key)
+        .bind(include_ktp_photo)
         .fetch_optional(&state.db)
         .await
     } else if is_nik {
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $2 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
         )
         .bind(&nik_hash)
+        .bind(include_ktp_photo)
         .fetch_optional(&state.db)
         .await
     } else {
         sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $2 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE qr_token = $1",
         )
         .bind(key)
+        .bind(include_ktp_photo)
         .fetch_optional(&state.db)
         .await
     }
@@ -1701,9 +1705,13 @@ async fn lookup_warga_inner(
     let thumbnail_url: Option<String> = face_thumb_enc
         .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
         .and_then(|b| String::from_utf8(b).ok());
-    let ktp_photo: Option<String> = ktp_enc
-        .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
-        .and_then(|b| String::from_utf8(b).ok());
+    let ktp_photo: Option<String> = if include_ktp_photo {
+        ktp_enc
+            .and_then(|ct| decrypt_aes_gcm(&ct, &state.enc_key).ok())
+            .and_then(|b| String::from_utf8(b).ok())
+    } else {
+        None
+    };
 
     let current_emb: Option<Vec<f32>> = face_emb_bytes.as_deref().map(bytes_to_embedding);
 
@@ -2058,10 +2066,14 @@ async fn petugas_checkin_fast(
     }
 
     let catatan = body.catatan.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
-    let nomor_undian = body
+    let manual_nomor_undian = body
         .nomor_undian
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
+    let nomor_undian = match manual_nomor_undian {
+        Some(n) => n,
+        None => next_auto_nomor_undian(&mut tx).await?,
+    };
 
     let visit_id = Uuid::new_v4();
     let now = Utc::now();
@@ -2121,7 +2133,41 @@ async fn petugas_lookup_warga(
     Path(qr_or_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, _) = require_petugas(&state, &headers).await?;
-    lookup_warga_inner(&state, qr_or_id.trim()).await
+    lookup_warga_inner(&state, qr_or_id.trim(), false).await
+}
+
+async fn next_auto_nomor_undian(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<String, (StatusCode, Json<ErrorBody>)> {
+    loop {
+        let seq: i64 = sqlx::query_scalar("SELECT nextval('nomor_undian_seq')")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| {
+                error!("nextval nomor_undian_seq error: {}", e);
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Gagal membuat nomor undian otomatis",
+                )
+            })?;
+        let candidate = format!("U-{seq:04}");
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM kunjungan WHERE nomor_undian = $1)",
+        )
+        .bind(&candidate)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| {
+            error!("check nomor_undian exists error: {}", e);
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Gagal memeriksa nomor undian otomatis",
+            )
+        })?;
+        if !exists {
+            return Ok(candidate);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2154,7 +2200,7 @@ async fn record_visit_inner(
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
 
-    let nomor_undian = if status == "diterima" {
+    let manual_nomor_undian = if status == "diterima" {
         nomor_undian
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
@@ -2164,6 +2210,7 @@ async fn record_visit_inner(
 
     let id = Uuid::new_v4();
     let now = Utc::now();
+    let mut final_nomor_undian: Option<String> = None;
 
     if status == "diterima" {
         let mut tx = state.db.begin().await.map_err(|e| {
@@ -2230,6 +2277,12 @@ async fn record_visit_inner(
             ));
         }
 
+        let assigned_nomor = match manual_nomor_undian {
+            Some(n) => n,
+            None => next_auto_nomor_undian(&mut tx).await?,
+        };
+        final_nomor_undian = Some(assigned_nomor.clone());
+
         sqlx::query(
             "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan, nomor_undian) \
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -2240,7 +2293,7 @@ async fn record_visit_inner(
         .bind(now)
         .bind(&status)
         .bind(&catatan)
-        .bind(&nomor_undian)
+        .bind(&assigned_nomor)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -2264,7 +2317,7 @@ async fn record_visit_inner(
     } else {
         sqlx::query(
             "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan, nomor_undian) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             VALUES ($1, $2, $3, $4, $5, $6, NULL)",
         )
         .bind(id)
         .bind(warga_id)
@@ -2272,7 +2325,6 @@ async fn record_visit_inner(
         .bind(now)
         .bind(&status)
         .bind(&catatan)
-        .bind(&nomor_undian)
         .execute(&state.db)
         .await
         .map_err(|e| {
@@ -2293,7 +2345,7 @@ async fn record_visit_inner(
             "warga_id": warga_id,
             "status": status,
             "catatan": catatan,
-            "nomor_undian": nomor_undian,
+            "nomor_undian": final_nomor_undian,
             "waktu_masuk": now,
             "petugas_nama": session.nama,
         })),
@@ -2751,6 +2803,10 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     )
     .execute(db)
     .await?;
+
+    sqlx::query("CREATE SEQUENCE IF NOT EXISTS nomor_undian_seq START WITH 1 INCREMENT BY 1")
+        .execute(db)
+        .await?;
 
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS undian_pemenang ( \

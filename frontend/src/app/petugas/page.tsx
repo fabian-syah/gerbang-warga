@@ -9,7 +9,6 @@ import {
   banWarga,
   checkinWarga,
   clearPetugasToken,
-  fastCheckinWarga,
   getMyWarga,
   getMyWargaDetail,
   getPetugasMe,
@@ -79,11 +78,17 @@ function PetugasDashboardContent() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [expressMode, setExpressMode] = useState(false);
+  const [successInfo, setSuccessInfo] = useState<{
+    nama: string;
+    quotaLabel?: string;
+    nomorUndian?: string | null;
+    kind: "diterima" | "ditolak";
+  } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const requestSeqRef = useRef(0);
   const lookupAbortRef = useRef<AbortController | null>(null);
-  const autoResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bannerTopRef = useRef<HTMLDivElement | null>(null);
+  const resultCardRef = useRef<HTMLElement | null>(null);
 
   const [showBanPopup, setShowBanPopup] = useState(false);
   const [showBanFormModal, setShowBanFormModal] = useState(false);
@@ -131,7 +136,6 @@ function PetugasDashboardContent() {
   useEffect(() => {
     return () => {
       lookupAbortRef.current?.abort();
-      if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
     };
   }, []);
 
@@ -223,7 +227,6 @@ function PetugasDashboardContent() {
 
     // Cancel any in-flight lookup & bump sequence so stale responses never overwrite latest scan
     lookupAbortRef.current?.abort();
-    if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
     const controller = new AbortController();
     lookupAbortRef.current = controller;
     const seq = ++requestSeqRef.current;
@@ -233,32 +236,20 @@ function PetugasDashboardContent() {
     setShowBanPopup(false);
     setErrorMsg(null);
     setSuccessMsg(null);
+    setSuccessInfo(null);
     setCatatan("");
     setNomorUndian("");
     setManualCode("");
     setBusy(true);
 
     try {
-      if (expressMode) {
-        const res = await fastCheckinWarga(code);
-        if (seq !== requestSeqRef.current) return;
-        const quotaLabel =
-          res.quota_number != null
-            ? ` • ${res.kind === "anak" ? "Anak" : "Dewasa"} #${res.quota_number}`
-            : "";
-        if (soundEnabled) playSuccessBeep();
-        setSuccessMsg(`CHECK-IN BERHASIL: ${res.nama}${quotaLabel}`);
-        autoResetTimerRef.current = setTimeout(() => {
-          setWarga(null);
-          setManualCode("");
-        }, 700);
-        return;
-      }
-
       const detail = await lookupWargaByQr(token, code, controller.signal);
       if (seq !== requestSeqRef.current) return;
       setWarga(detail);
       setShowBanPopup(Boolean(detail.ban_match));
+      requestAnimationFrame(() => {
+        resultCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (seq !== requestSeqRef.current) return;
@@ -269,6 +260,9 @@ function PetugasDashboardContent() {
       setErrorMsg(err instanceof Error ? err.message : "Tiket QR tidak ditemukan.");
       setWarga(null);
       setShowBanPopup(false);
+      requestAnimationFrame(() => {
+        bannerTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } finally {
       if (seq === requestSeqRef.current) {
         setBusy(false);
@@ -293,40 +287,50 @@ function PetugasDashboardContent() {
     const targetName = warga.nama;
     const targetQuota =
       warga.quota_number != null
-        ? ` • ${warga.kind === "anak" ? "Anak" : "Dewasa"} #${warga.quota_number}`
-        : "";
+        ? `${warga.kind === "anak" ? "Anak" : "Dewasa"} #${warga.quota_number}`
+        : undefined;
     setErrorMsg(null);
     setSuccessMsg(null);
+    setSuccessInfo(null);
     setBusy(true);
     try {
       if (status === "diterima") {
-        await checkinWarga(
+        const res = await checkinWarga(
           token,
           warga.id,
           catatan.trim() || undefined,
           nomorUndian.trim() || undefined
         );
         if (soundEnabled) playSuccessBeep();
-        setSuccessMsg(`CHECK-IN BERHASIL: ${targetName}${targetQuota}`);
+        setSuccessInfo({
+          nama: targetName,
+          quotaLabel: targetQuota,
+          nomorUndian: res.nomor_undian,
+          kind: "diterima",
+        });
         setCatatan("");
         setNomorUndian("");
         setManualCode("");
-        if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
-        autoResetTimerRef.current = setTimeout(() => {
-          setWarga(null);
-          setShowBanPopup(false);
-        }, 700);
+        setWarga(null);
+        setShowBanPopup(false);
+        requestAnimationFrame(() => {
+          bannerTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
       } else {
         await tolakWarga(token, warga.id, catatan.trim() || undefined);
-        setSuccessMsg(`Penolakan dicatat: ${targetName}`);
+        setSuccessInfo({
+          nama: targetName,
+          quotaLabel: targetQuota,
+          kind: "ditolak",
+        });
         setCatatan("");
         setNomorUndian("");
         setManualCode("");
-        if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
-        autoResetTimerRef.current = setTimeout(() => {
-          setWarga(null);
-          setShowBanPopup(false);
-        }, 700);
+        setWarga(null);
+        setShowBanPopup(false);
+        requestAnimationFrame(() => {
+          bannerTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -659,23 +663,69 @@ function PetugasDashboardContent() {
             </div>
           </header>
 
-        {errorMsg && (
-          <div
-            role="alert"
-            className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-5 py-4 text-base font-medium text-[#991B1B]"
-          >
-            {errorMsg}
-          </div>
-        )}
+        <div ref={bannerTopRef} className="scroll-mt-4 space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-5 py-4 text-base font-medium text-[#991B1B]"
+            >
+              {errorMsg}
+            </div>
+          )}
 
-        {successMsg && (
-          <div
-            role="status"
-            className="rounded-xl border border-[#6EE7B7] bg-[#ECFDF5] px-5 py-4 text-base font-medium text-[#065F46]"
-          >
-            {successMsg}
-          </div>
-        )}
+          {successInfo && (
+            <div
+              role="status"
+              className={`rounded-2xl border-2 px-5 py-4 shadow-sm ${
+                successInfo.kind === "diterima"
+                  ? "border-emerald-500 bg-emerald-50 text-emerald-950"
+                  : "border-amber-400 bg-amber-50 text-amber-950"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-extrabold uppercase tracking-wider opacity-80">
+                    {successInfo.kind === "diterima"
+                      ? "CHECK-IN BERHASIL"
+                      : "PENOLAKAN DICATAT"}
+                  </p>
+                  <p className="text-lg font-extrabold leading-snug">
+                    {successInfo.nama}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {successInfo.quotaLabel && (
+                      <span className="rounded-full bg-white px-3 py-1 text-sm font-bold text-slate-900 shadow-xs ring-1 ring-slate-200">
+                        Kuota: {successInfo.quotaLabel}
+                      </span>
+                    )}
+                    {successInfo.kind === "diterima" && successInfo.nomorUndian && (
+                      <span className="rounded-full bg-slate-900 px-3.5 py-1 font-mono text-base font-extrabold text-white">
+                        No. Undian: {successInfo.nomorUndian}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSuccessInfo(null)}
+                  aria-label="Tutup banner konfirmasi"
+                  className="shrink-0 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          )}
+
+          {successMsg && (
+            <div
+              role="status"
+              className="rounded-xl border border-[#6EE7B7] bg-[#ECFDF5] px-5 py-4 text-base font-medium text-[#065F46]"
+            >
+              {successMsg}
+            </div>
+          )}
+        </div>
 
         {activeTab === "scan" && (
           <section className="rounded-3xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur-xl sm:p-6">
@@ -685,19 +735,10 @@ function PetugasDashboardContent() {
                   Scan QR / Cari Warga via NIK
                 </h2>
                 <p className="mt-1 text-sm text-slate-600 sm:text-base">
-                  Kamera &amp; <strong>Scanner 2D USB</strong> selalu stand-by — bisa langsung scan berikutnya tanpa refresh.
+                  Kamera &amp; <strong>Scanner 2D USB</strong> selalu stand-by — cek data lalu tekan <strong>Check-In</strong>.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-800 shadow-sm">
-                  <input
-                    type="checkbox"
-                    checked={expressMode}
-                    onChange={(e) => setExpressMode(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-600"
-                  />
-                  Mode Cepat (Auto Check-In)
-                </label>
                 <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm">
                   <input
                     type="checkbox"
@@ -710,18 +751,23 @@ function PetugasDashboardContent() {
               </div>
             </div>
 
-            {expressMode && (
-              <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-2.5 text-xs font-semibold text-emerald-900">
-                Mode Cepat aktif: setiap QR valid (tidak di-ban &amp; belum check-in hari ini) langsung otomatis check-in dalam 1 langkah.
-              </div>
-            )}
-
             <div className="mt-4 space-y-4">
-              <QrScannerPanel
-                keepAlive
-                sameCodeCooldownMs={2500}
-                onScan={(code) => void handleLookup(code)}
-              />
+              <div className="relative">
+                <QrScannerPanel
+                  keepAlive
+                  sameCodeCooldownMs={2500}
+                  onScan={(code) => void handleLookup(code)}
+                />
+                {busy && !warga && (
+                  <div
+                    role="status"
+                    className="mt-2 inline-flex items-center gap-2 rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm"
+                  >
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                    Memuat data warga...
+                  </div>
+                )}
+              </div>
 
               <form
                 onSubmit={(e) => {
@@ -743,7 +789,7 @@ function PetugasDashboardContent() {
                   disabled={busy || !manualCode.trim()}
                   className="min-h-[48px] rounded-2xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-500"
                 >
-                  {busy ? "Memproses..." : expressMode ? "Auto Check-In" : "Cari Warga"}
+                  {busy ? "Memproses..." : "Cari Warga"}
                 </button>
               </form>
             </div>
@@ -875,7 +921,10 @@ function PetugasDashboardContent() {
         )}
 
         {warga && (
-          <section className="space-y-6 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
+          <section
+            ref={resultCardRef}
+            className="scroll-mt-4 space-y-6 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6"
+          >
             {banMatch && (
               <div className="flex flex-col gap-3 rounded-lg border-2 border-[#111111] bg-[#FEF2F2] p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -1149,14 +1198,14 @@ function PetugasDashboardContent() {
                 htmlFor="nomor_undian"
                 className="mt-4 block text-base font-medium text-[#111111]"
               >
-                Nomor Undian (opsional)
+                Nomor Undian (opsional — otomatis jika dikosongkan)
               </label>
               <input
                 id="nomor_undian"
                 type="text"
                 value={nomorUndian}
                 onChange={(e) => setNomorUndian(e.target.value)}
-                placeholder="Contoh: 001 atau A-125"
+                placeholder="Kosongkan untuk otomatis (U-0001) atau ketik manual"
                 className="mt-1.5 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
               />
 
@@ -1191,7 +1240,7 @@ function PetugasDashboardContent() {
                     ? "Check-in Dikunci"
                     : isCheckedInToday
                       ? "Sudah Check-in Hari Ini"
-                      : "Izinkan Masuk (Check-in)"}
+                      : "Check-In"}
                 </button>
                 <button
                   type="button"

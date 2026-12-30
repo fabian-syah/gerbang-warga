@@ -47,6 +47,8 @@ export default function BoothScanPage() {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
   const lookupAbortRef = useRef<AbortController | null>(null);
+  const bannerTopRef = useRef<HTMLDivElement | null>(null);
+  const resultCardRef = useRef<HTMLElement | null>(null);
 
   const loginPath = useCallback(() => {
     const nextPath =
@@ -117,6 +119,9 @@ export default function BoothScanPage() {
       setWarga(detail);
       setLastScannedKey(key);
       setGoldenChecked(Boolean(detail.is_golden_ticket ?? detail.golden_ticket));
+      requestAnimationFrame(() => {
+        resultCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (seq !== requestSeqRef.current) return;
@@ -127,6 +132,9 @@ export default function BoothScanPage() {
       setErrorMsg(err instanceof Error ? err.message : "Tiket QR tidak ditemukan.");
       setWarga(null);
       setLastScannedKey(null);
+      requestAnimationFrame(() => {
+        bannerTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } finally {
       if (seq === requestSeqRef.current) {
         setBusy(false);
@@ -165,6 +173,9 @@ export default function BoothScanPage() {
           ? "Status Golden Ticket berhasil disimpan."
           : "Status Golden Ticket berhasil dibatalkan."
       );
+      requestAnimationFrame(() => {
+        bannerTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Gagal menyimpan status Golden Ticket."
@@ -268,26 +279,28 @@ export default function BoothScanPage() {
           </div>
         </header>
 
-        {errorMsg && (
-          <div
-            role="alert"
-            className="rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-4 py-3 text-base font-bold text-white shadow-[4px_4px_0_#111111]"
-          >
-            {errorMsg}
-          </div>
-        )}
+        <div ref={bannerTopRef} className="scroll-mt-4 space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-4 py-3 text-base font-bold text-white shadow-[4px_4px_0_#111111]"
+            >
+              {errorMsg}
+            </div>
+          )}
 
-        {successMsg && (
-          <div
-            role="status"
-            className="rounded-[12px] border-[3px] border-[#111111] bg-[#2FD27A] px-4 py-3 text-base font-extrabold text-[#111111] shadow-[4px_4px_0_#111111]"
-          >
-            {successMsg}
-          </div>
-        )}
+          {successMsg && (
+            <div
+              role="status"
+              className="rounded-[12px] border-[3px] border-[#111111] bg-[#2FD27A] px-4 py-3 text-base font-extrabold text-[#111111] shadow-[4px_4px_0_#111111]"
+            >
+              {successMsg}
+            </div>
+          )}
+        </div>
 
         {warga ? (
-          <section className="space-y-4">
+          <section ref={resultCardRef} className="scroll-mt-4 space-y-4">
             {isGranted && (
               <div
                 role="status"
@@ -480,6 +493,9 @@ export default function BoothScanPage() {
                 setLastScannedKey(null);
                 setErrorMsg(null);
                 setSuccessMsg(null);
+                requestAnimationFrame(() => {
+                  bannerTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                });
               }}
               className="nb-btn min-h-[56px] w-full bg-[#2FD27A] px-6 py-3 text-lg font-extrabold text-[#111111]"
             >
@@ -491,7 +507,18 @@ export default function BoothScanPage() {
             <p className="mb-3 text-sm font-bold text-[#475569]">
               Bisa langsung tembak dengan <strong>Scanner 2D USB</strong> (otomatis terbaca), pakai kamera, atau ketik kode tiket.
             </p>
-            <QrScannerPanel onScan={(code) => void handleScan(code)} />
+            <div className="relative">
+              <QrScannerPanel onScan={(code) => void handleScan(code)} />
+              {busy && !warga && (
+                <div
+                  role="status"
+                  className="mt-2 inline-flex items-center gap-2 rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm"
+                >
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                  Memuat data warga...
+                </div>
+              )}
+            </div>
 
             <form
               onSubmit={(e) => {
