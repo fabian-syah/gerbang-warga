@@ -47,7 +47,7 @@ use uuid::Uuid;
 
 const MAX_IMAGE_BYTES: usize = 30 * 1024 * 1024;
 const MAX_FACE_DATAURL_BYTES: usize = 4 * 1024 * 1024;
-const PETUGAS_SESSION_TTL_SECS: u64 = 12 * 60 * 60;
+const PETUGAS_SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Clone)]
 pub(crate) struct CachedEmbedding {
@@ -1462,9 +1462,9 @@ async fn petugas_login(
     Json(body): Json<PetugasLoginReq>,
 ) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let client_ip = extract_client_ip(addr.ip(), &headers, &state.trusted_proxy_cidrs);
-    // Loose per-IP limit (safe for NAT/Wi-Fi venue)
+    // Loose per-IP limit (safe for 20-50+ devices sharing 1 venue WiFi NAT)
     let rl_ip_key = format!("rl:petugas_login_ip:{client_ip}");
-    check_rate_limit(&state, &rl_ip_key, 200).await?;
+    check_rate_limit(&state, &rl_ip_key, 400).await?;
 
     let username = body.username.trim().to_lowercase();
     if username.is_empty() || body.password.is_empty() {
@@ -1930,6 +1930,189 @@ async fn lookup_warga_inner(
         "total_ditolak": total_ditolak,
         "riwayat_kunjungan": riwayat,
     })))
+}
+
+#[derive(Deserialize)]
+struct FastCheckinReq {
+    qr_or_id: String,
+    #[serde(default)]
+    catatan: Option<String>,
+    #[serde(default)]
+    nomor_undian: Option<String>,
+}
+
+/// Atomic single-round-trip Fast Check-In for high-throughput gate lanes (3,000+ / 2h).
+/// Looks up by QR token, UUID, or 16-digit NIK hash; checks ban + 1x/day WIB limit;
+/// inserts kunjungan inside one PostgreSQL transaction WITHOUT decrypting KTP/KIA/face photos.
+async fn petugas_checkin_fast(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<FastCheckinReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_petugas(&state, &headers).await?;
+    let key = body.qr_or_id.trim();
+    if key.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Kode QR / NIK wajib diisi"));
+    }
+
+    let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
+    let mut tx = state.db.begin().await.map_err(|e| {
+        error!("fast checkin begin tx error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memulai transaksi check-in cepat")
+    })?;
+
+    let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
+        sqlx::query(
+            "SELECT id, kind, quota_number, nama_enc, is_banned, ban_reason \
+             FROM residents WHERE id = $1 OR qr_token = $2 FOR UPDATE",
+        )
+        .bind(uuid_val)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+    } else if is_nik {
+        let nik_hash = hash_nik(key, &state.pepper)
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
+        sqlx::query(
+            "SELECT id, kind, quota_number, nama_enc, is_banned, ban_reason \
+             FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+        )
+        .bind(&nik_hash)
+        .fetch_optional(&mut *tx)
+        .await
+    } else {
+        sqlx::query(
+            "SELECT id, kind, quota_number, nama_enc, is_banned, ban_reason \
+             FROM residents WHERE qr_token = $1 FOR UPDATE",
+        )
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+    }
+    .map_err(|e| {
+        error!("fast checkin lookup error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencari data warga")
+    })?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Tiket QR / NIK warga tidak ditemukan"));
+    };
+
+    let warga_id: Uuid = row.get("id");
+    let kind: String = row.get("kind");
+    let quota_number: Option<i32> = row.get("quota_number");
+    let nama_enc: Vec<u8> = row.get("nama_enc");
+    let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    let is_banned: bool = row.get("is_banned");
+    if is_banned {
+        let ban_reason: Option<String> = row.get("ban_reason");
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                detail: format!(
+                    "DIBLOKIR / BAN: {nama}{}",
+                    ban_reason
+                        .as_deref()
+                        .map(|r| format!(" — {r}"))
+                        .unwrap_or_default()
+                ),
+                code: Some("WARGA_BANNED".to_string()),
+                message: Some("Warga ini sedang di-ban dan tidak diizinkan check-in.".to_string()),
+                matched_by: Some("nik".to_string()),
+                similarity: None,
+                ban_reason,
+                banned_at: None,
+            }),
+        ));
+    }
+
+    let prev_checkin: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT waktu_masuk \
+         FROM kunjungan \
+         WHERE warga_id = $1 \
+           AND status = 'diterima' \
+           AND (waktu_masuk AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date \
+         ORDER BY waktu_masuk DESC \
+         LIMIT 1",
+    )
+    .bind(warga_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        error!("fast checkin daily check error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa check-in hari ini")
+    })?;
+
+    if let Some(prev_ts) = prev_checkin {
+        let jam_wib = format_wib_hhmm(prev_ts);
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "ALREADY_CHECKED_IN_TODAY",
+            format!(
+                "{nama} sudah check-in hari ini pukul {jam_wib} WIB. Check-in ulang baru bisa setelah 00.00 WIB."
+            ),
+        ));
+    }
+
+    let catatan = body.catatan.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    let nomor_undian = body
+        .nomor_undian
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+
+    let visit_id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO kunjungan (id, warga_id, petugas_id, waktu_masuk, status, catatan, nomor_undian) \
+         VALUES ($1, $2, $3, $4, 'diterima', $5, $6)",
+    )
+    .bind(visit_id)
+    .bind(warga_id)
+    .bind(session.id)
+    .bind(now)
+    .bind(&catatan)
+    .bind(&nomor_undian)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| {
+        if let sqlx::Error::Database(db_err) = &e {
+            if db_err.code().as_deref() == Some("23505") {
+                return api_error_coded(
+                    StatusCode::CONFLICT,
+                    "DUPLICATE_NOMOR_UNDIAN",
+                    "Nomor undian sudah digunakan oleh warga lain",
+                );
+            }
+        }
+        error!("fast checkin insert error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencatat check-in")
+    })?;
+
+    tx.commit().await.map_err(|e| {
+        error!("fast checkin commit error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyelesaikan check-in")
+    })?;
+
+    emit_event(&state, "checkin");
+
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "ok": true,
+            "id": visit_id,
+            "warga_id": warga_id,
+            "nama": nama,
+            "kind": kind,
+            "quota_number": quota_number,
+            "status": "diterima",
+            "waktu_masuk": now,
+            "nomor_undian": nomor_undian,
+            "petugas_nama": session.nama,
+        })),
+    ))
 }
 
 async fn petugas_lookup_warga(
@@ -3008,6 +3191,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/petugas/my-warga/:id", get(admin::petugas_my_warga_detail))
         .route("/api/v1/petugas/warga/daftar-langsung", post(petugas_daftar_langsung))
         .route("/api/v1/petugas/warga/anak/daftar-langsung", post(petugas_daftar_anak_langsung))
+        .route("/api/v1/petugas/checkin-fast", post(petugas_checkin_fast))
         .route("/api/v1/petugas/warga/:id/checkin", post(petugas_checkin_warga))
         .route("/api/v1/petugas/warga/:id/tolak", post(petugas_tolak_warga))
         .route("/api/v1/petugas/warga/:id/verify-face", post(petugas_verify_face))

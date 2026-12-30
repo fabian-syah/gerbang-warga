@@ -255,14 +255,62 @@ export async function getPetugasMe(_token?: string): Promise<PetugasSession> {
 
 export async function lookupWargaByQr(
   _token: string,
-  qrOrNik: string
+  qrOrNik: string,
+  signal?: AbortSignal
 ): Promise<WargaDetailResponse> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/petugas/scan/${encodeURIComponent(qrOrNik)}`, {
       credentials: "include",
+      signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as WargaDetailResponse;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    handleNetworkError(err);
+  }
+}
+
+export async function fastCheckinWarga(
+  qrOrId: string,
+  catatan?: string,
+  nomorUndian?: string
+): Promise<{
+  ok: boolean;
+  id: string;
+  warga_id: string;
+  nama: string;
+  kind: "dewasa" | "anak";
+  quota_number: number | null;
+  status: string;
+  waktu_masuk: string;
+  nomor_undian: string | null;
+  petugas_nama: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/petugas/checkin-fast`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        qr_or_id: qrOrId.trim(),
+        catatan: catatan?.trim() || undefined,
+        nomor_undian: nomorUndian?.trim() || undefined,
+      }),
+    });
+    if (!res.ok) throw await parseApiError(res);
+    return (await res.json()) as {
+      ok: boolean;
+      id: string;
+      warga_id: string;
+      nama: string;
+      kind: "dewasa" | "anak";
+      quota_number: number | null;
+      status: string;
+      waktu_masuk: string;
+      nomor_undian: string | null;
+      petugas_nama: string;
+    };
   } catch (err) {
     handleNetworkError(err);
   }
@@ -728,15 +776,19 @@ export async function adminResetUndian(
   }
 }
 
-export async function boothLookupWarga(qrOrId: string): Promise<BoothLookupResponse> {
+export async function boothLookupWarga(
+  qrOrId: string,
+  signal?: AbortSignal
+): Promise<BoothLookupResponse> {
   try {
     const res = await fetch(
       `${API_BASE_URL}/api/v1/booth/lookup/${encodeURIComponent(qrOrId.trim())}`,
-      { credentials: "include" }
+      { credentials: "include", signal }
     );
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as BoothLookupResponse;
   } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
     handleNetworkError(err);
   }
 }

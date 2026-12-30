@@ -3,11 +3,13 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   banWarga,
   checkinWarga,
   clearPetugasToken,
+  fastCheckinWarga,
   getMyWarga,
   getMyWargaDetail,
   getPetugasMe,
@@ -18,6 +20,25 @@ import {
   unbanWarga,
   verifyWargaFace,
 } from "@/lib/api";
+
+function playSuccessBeep() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 880;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.12);
+  } catch {
+    // ignore audio errors
+  }
+}
 import { QuotaWidget } from "@/components/QuotaWidget";
 import { useQuotaStatus } from "@/hooks/useQuotaStatus";
 import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
@@ -58,6 +79,11 @@ function PetugasDashboardContent() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [expressMode, setExpressMode] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const requestSeqRef = useRef(0);
+  const lookupAbortRef = useRef<AbortController | null>(null);
+  const autoResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [showBanPopup, setShowBanPopup] = useState(false);
   const [showBanFormModal, setShowBanFormModal] = useState(false);
@@ -91,11 +117,23 @@ function PetugasDashboardContent() {
         }
         setSession(me);
       })
-      .catch(() => {
-        router.replace("/petugas/login?next=/petugas");
+      .catch((err) => {
+        // ONLY redirect to login on explicit 401/403 (never kick out on network blip, 429, or 502/503/504)
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          router.replace("/petugas/login?next=/petugas");
+          return;
+        }
+        setErrorMsg("Koneksi ke server sedang terganggu. Mencoba mempertahankan sesi...");
       })
       .finally(() => setLoadingAuth(false));
   }, [router]);
+
+  useEffect(() => {
+    return () => {
+      lookupAbortRef.current?.abort();
+      if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!token || !session || !initialNik) return;
@@ -179,22 +217,62 @@ function PetugasDashboardContent() {
     setShowBanPopup(Boolean(detail.ban_match));
   }
 
-  async function handleLookup(code: string) {
-    if (!token || !code.trim()) return;
+  async function handleLookup(rawCode: string) {
+    const code = rawCode.trim();
+    if (!token || !code) return;
+
+    // Cancel any in-flight lookup & bump sequence so stale responses never overwrite latest scan
+    lookupAbortRef.current?.abort();
+    if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
+    const controller = new AbortController();
+    lookupAbortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
+    // Immediately clear previous citizen & messages so data never gets stuck
+    setWarga(null);
+    setShowBanPopup(false);
     setErrorMsg(null);
     setSuccessMsg(null);
+    setCatatan("");
+    setNomorUndian("");
+    setManualCode("");
     setBusy(true);
+
     try {
-      await refreshWarga(code.trim());
-      setCatatan("");
-      setNomorUndian("");
-      setManualCode("");
+      if (expressMode) {
+        const res = await fastCheckinWarga(code);
+        if (seq !== requestSeqRef.current) return;
+        const quotaLabel =
+          res.quota_number != null
+            ? ` • ${res.kind === "anak" ? "Anak" : "Dewasa"} #${res.quota_number}`
+            : "";
+        if (soundEnabled) playSuccessBeep();
+        setSuccessMsg(`CHECK-IN BERHASIL: ${res.nama}${quotaLabel}`);
+        autoResetTimerRef.current = setTimeout(() => {
+          setWarga(null);
+          setManualCode("");
+        }, 700);
+        return;
+      }
+
+      const detail = await lookupWargaByQr(token, code, controller.signal);
+      if (seq !== requestSeqRef.current) return;
+      setWarga(detail);
+      setShowBanPopup(Boolean(detail.ban_match));
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq !== requestSeqRef.current) return;
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace("/petugas/login?next=/petugas");
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : "Tiket QR tidak ditemukan.");
       setWarga(null);
       setShowBanPopup(false);
     } finally {
-      setBusy(false);
+      if (seq === requestSeqRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -212,6 +290,11 @@ function PetugasDashboardContent() {
       );
       return;
     }
+    const targetName = warga.nama;
+    const targetQuota =
+      warga.quota_number != null
+        ? ` • ${warga.kind === "anak" ? "Anak" : "Dewasa"} #${warga.quota_number}`
+        : "";
     setErrorMsg(null);
     setSuccessMsg(null);
     setBusy(true);
@@ -223,18 +306,33 @@ function PetugasDashboardContent() {
           catatan.trim() || undefined,
           nomorUndian.trim() || undefined
         );
+        if (soundEnabled) playSuccessBeep();
+        setSuccessMsg(`CHECK-IN BERHASIL: ${targetName}${targetQuota}`);
+        setCatatan("");
+        setNomorUndian("");
+        setManualCode("");
+        if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
+        autoResetTimerRef.current = setTimeout(() => {
+          setWarga(null);
+          setShowBanPopup(false);
+        }, 700);
       } else {
         await tolakWarga(token, warga.id, catatan.trim() || undefined);
+        setSuccessMsg(`Penolakan dicatat: ${targetName}`);
+        setCatatan("");
+        setNomorUndian("");
+        setManualCode("");
+        if (autoResetTimerRef.current) clearTimeout(autoResetTimerRef.current);
+        autoResetTimerRef.current = setTimeout(() => {
+          setWarga(null);
+          setShowBanPopup(false);
+        }, 700);
       }
-      await refreshWarga(warga.qr_token || warga.id);
-      setCatatan("");
-      setNomorUndian("");
-      setSuccessMsg(
-        status === "diterima"
-          ? "Kunjungan berhasil dicatat (Diizinkan Masuk)."
-          : "Penolakan berhasil dicatat."
-      );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace("/petugas/login?next=/petugas");
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : "Gagal mencatat kunjungan.");
     } finally {
       setBusy(false);
@@ -580,23 +678,57 @@ function PetugasDashboardContent() {
         )}
 
         {activeTab === "scan" && (
-          <section className="rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
-            <h2 className="text-xl font-semibold text-[#111111]">
-              Scan QR / Cari Warga via NIK
-            </h2>
-            <p className="mt-1 text-base text-[#475569]">
-              Bisa langsung tembak dengan <strong>Scanner 2D USB</strong> (otomatis terbaca tanpa klik kotak), arahkan kamera ke QR, atau ketik 16 digit NIK / kode tiket.
-            </p>
+          <section className="rounded-3xl border border-white/80 bg-white/80 p-5 shadow-sm backdrop-blur-xl sm:p-6">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-900">
+                  Scan QR / Cari Warga via NIK
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 sm:text-base">
+                  Kamera &amp; <strong>Scanner 2D USB</strong> selalu stand-by — bisa langsung scan berikutnya tanpa refresh.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-800 shadow-sm">
+                  <input
+                    type="checkbox"
+                    checked={expressMode}
+                    onChange={(e) => setExpressMode(e.target.checked)}
+                    className="h-4 w-4 accent-emerald-600"
+                  />
+                  Mode Cepat (Auto Check-In)
+                </label>
+                <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm">
+                  <input
+                    type="checkbox"
+                    checked={soundEnabled}
+                    onChange={(e) => setSoundEnabled(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-slate-900"
+                  />
+                  Beep
+                </label>
+              </div>
+            </div>
+
+            {expressMode && (
+              <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+                Mode Cepat aktif: setiap QR valid (tidak di-ban &amp; belum check-in hari ini) langsung otomatis check-in dalam 1 langkah.
+              </div>
+            )}
 
             <div className="mt-4 space-y-4">
-              <QrScannerPanel onScan={(code) => void handleLookup(code)} />
+              <QrScannerPanel
+                keepAlive
+                sameCodeCooldownMs={2500}
+                onScan={(code) => void handleLookup(code)}
+              />
 
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void handleLookup(manualCode);
                 }}
-                className="flex flex-col gap-3 border-t border-[#111111] pt-4 sm:flex-row"
+                className="flex flex-col gap-3 border-t border-slate-200/80 pt-4 sm:flex-row"
               >
                 <input
                   type="text"
@@ -604,14 +736,14 @@ function PetugasDashboardContent() {
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
                   placeholder="Scan dengan Scanner USB / ketik NIK atau kode tiket (GW-...)"
-                  className="min-h-[48px] flex-1 rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
+                  className="min-h-[48px] flex-1 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 font-mono text-base text-slate-900 placeholder-slate-400 shadow-sm outline-none focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15"
                 />
                 <button
                   type="submit"
                   disabled={busy || !manualCode.trim()}
-                  className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-5 py-2.5 text-base font-semibold text-[#111111] hover:bg-[#EFF6FF] disabled:border-[#111111] disabled:text-[#94A3B8]"
+                  className="min-h-[48px] rounded-2xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-500"
                 >
-                  Cari Warga
+                  {busy ? "Memproses..." : expressMode ? "Auto Check-In" : "Cari Warga"}
                 </button>
               </form>
             </div>

@@ -5,17 +5,31 @@ import type { Html5Qrcode } from "html5-qrcode";
 
 interface QrScannerPanelProps {
   onScan: (decodedText: string) => void;
+  /** Keep camera live after each scan so petugas can scan continuously ("next-next-next"). */
+  keepAlive?: boolean;
+  /** Cooldown in ms before re-triggering the exact same QR code. */
+  sameCodeCooldownMs?: number;
 }
 
 const READER_ID = "gw-qr-reader";
 
-export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
+export function QrScannerPanel({
+  onScan,
+  keepAlive = true,
+  sameCodeCooldownMs = 2500,
+}: QrScannerPanelProps) {
   const [scanning, setScanning] = useState(false);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [deviceIds, setDeviceIds] = useState<string[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const onScanRef = useRef(onScan);
+  const lastScanRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
+
+  useEffect(() => {
+    onScanRef.current = onScan;
+  }, [onScan]);
 
   const stopScanner = useCallback(async () => {
     const instance = scannerRef.current;
@@ -70,8 +84,21 @@ export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
           cameraTarget,
           { fps: 10, qrbox: { width: 240, height: 240 } },
           (decodedText) => {
-            void stopScanner();
-            onScan(decodedText);
+            const trimmed = decodedText.trim();
+            if (!trimmed) return;
+            const now = Date.now();
+            // Cooldown ONLY for the exact same QR code so different citizens scan immediately
+            if (
+              lastScanRef.current.code === trimmed &&
+              now - lastScanRef.current.at < sameCodeCooldownMs
+            ) {
+              return;
+            }
+            lastScanRef.current = { code: trimmed, at: now };
+            if (!keepAlive) {
+              void stopScanner();
+            }
+            onScanRef.current(trimmed);
           },
           () => {
             // ignore per-frame decode misses
@@ -85,7 +112,7 @@ export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
         );
       }
     },
-    [stopScanner, onScan, refreshDevices]
+    [stopScanner, refreshDevices, keepAlive, sameCodeCooldownMs]
   );
 
   async function handleSwitchCamera() {
@@ -106,26 +133,26 @@ export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div
         id={READER_ID}
-        className={`overflow-hidden rounded-lg border border-[#CBD5E1] bg-[#0F172A] ${
+        className={`overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 ${
           scanning ? "min-h-[260px]" : "hidden"
         }`}
       />
 
       {scanError && (
-        <div className="rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] px-4 py-3 text-sm text-[#991B1B]">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
           {scanError}
         </div>
       )}
 
-      <div className="flex flex-col gap-3 sm:flex-row">
+      <div className="flex flex-col gap-2.5 sm:flex-row">
         {!scanning ? (
           <button
             type="button"
             onClick={() => void startScanner(facing, activeDeviceId)}
-            className="min-h-[52px] flex-1 rounded-lg bg-[#1D4ED8] px-5 py-3 text-base font-semibold text-white hover:bg-[#1E40AF]"
+            className="min-h-[50px] flex-1 rounded-2xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 sm:text-base"
           >
             Buka Kamera Scan QR
           </button>
@@ -134,16 +161,16 @@ export function QrScannerPanel({ onScan }: QrScannerPanelProps) {
             <button
               type="button"
               onClick={() => void handleSwitchCamera()}
-              className="min-h-[52px] flex-1 rounded-lg border border-[#CBD5E1] bg-white px-4 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+              className="min-h-[48px] flex-1 rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 hover:bg-slate-50"
             >
               Ganti Kamera ({facing === "environment" ? "Belakang" : "Depan"})
             </button>
             <button
               type="button"
               onClick={() => void stopScanner()}
-              className="min-h-[52px] rounded-lg border border-[#CBD5E1] bg-white px-5 py-3 text-base font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+              className="min-h-[48px] rounded-2xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
-              Tutup Kamera Scanner
+              Tutup Kamera
             </button>
           </>
         )}

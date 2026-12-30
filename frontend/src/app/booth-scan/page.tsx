@@ -2,8 +2,9 @@
 
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   boothLookupWarga,
   boothSetGoldenTicket,
   getPetugasMe,
@@ -44,6 +45,8 @@ export default function BoothScanPage() {
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+  const lookupAbortRef = useRef<AbortController | null>(null);
 
   const loginPath = useCallback(() => {
     const nextPath =
@@ -62,11 +65,22 @@ export default function BoothScanPage() {
         }
         setSession(me);
       })
-      .catch(() => {
-        router.replace(loginPath());
+      .catch((err) => {
+        // ONLY redirect on explicit 401/403 (never kick out on network error, 429, or 502/503/504)
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          router.replace(loginPath());
+          return;
+        }
+        setErrorMsg("Koneksi ke server sedang terganggu. Mencoba mempertahankan sesi...");
       })
       .finally(() => setLoadingAuth(false));
   }, [router, loginPath]);
+
+  useEffect(() => {
+    return () => {
+      lookupAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleRealtime = useCallback(() => {
     if (!lastScannedKey) return;
@@ -82,22 +96,41 @@ export default function BoothScanPage() {
 
   async function handleScan(code: string) {
     const key = code.trim();
-    if (!key || busy) return;
+    if (!key) return;
+
+    lookupAbortRef.current?.abort();
+    const controller = new AbortController();
+    lookupAbortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
+    // Immediately clear previous citizen & messages so stale data never sticks
+    setWarga(null);
+    setLastScannedKey(null);
     setErrorMsg(null);
     setSuccessMsg(null);
+    setManualCode("");
     setBusy(true);
+
     try {
-      const detail = await boothLookupWarga(key);
+      const detail = await boothLookupWarga(key, controller.signal);
+      if (seq !== requestSeqRef.current) return;
       setWarga(detail);
       setLastScannedKey(key);
       setGoldenChecked(Boolean(detail.is_golden_ticket ?? detail.golden_ticket));
-      setManualCode("");
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq !== requestSeqRef.current) return;
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace(loginPath());
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : "Tiket QR tidak ditemukan.");
       setWarga(null);
       setLastScannedKey(null);
     } finally {
-      setBusy(false);
+      if (seq === requestSeqRef.current) {
+        setBusy(false);
+      }
     }
   }
 

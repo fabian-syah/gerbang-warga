@@ -28,7 +28,7 @@ export function useRealtimeEvents(
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let closed = false;
-    let retryDelay = 1500;
+    let retryDelay = 2000;
 
     function connect() {
       if (closed || !enabled) return;
@@ -42,7 +42,7 @@ export function useRealtimeEvents(
 
       es.onopen = () => {
         setIsLive(true);
-        retryDelay = 1500;
+        retryDelay = 2000;
       };
 
       es.onmessage = (e) => {
@@ -65,10 +65,13 @@ export function useRealtimeEvents(
         es?.close();
         es = null;
         if (!closed) {
+          // Exponential backoff with small jitter (max 30s) — never reloads page or clears scan state
+          const jitter = Math.floor(Math.random() * 800);
+          const waitMs = Math.min(retryDelay + jitter, 30000);
           reconnectTimer = setTimeout(() => {
-            retryDelay = Math.min(retryDelay * 1.5, 10000);
+            retryDelay = Math.min(retryDelay * 2, 30000);
             connect();
-          }, retryDelay);
+          }, waitMs);
         }
       };
     }
