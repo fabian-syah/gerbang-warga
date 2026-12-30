@@ -2,7 +2,7 @@ import { AnakRegistrationFlow } from "@/components/AnakRegistrationFlow";
 
 export default function DaftarAnakPage() {
   return (
-    <main className="min-h-screen bg-[#FFF6E0]">
+    <main className="glass-ambient-bg min-h-screen overflow-x-hidden">
       <AnakRegistrationFlow mode="warga" />
     </main>
   );

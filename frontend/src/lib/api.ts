@@ -14,6 +14,7 @@ import type {
   OcrJobResponse,
   PetugasLoginResponse,
   PetugasSession,
+  QuotaStatus,
   ResidentPayload,
   ResidentResponse,
   StaffRole,
@@ -182,6 +183,16 @@ export async function createResident(
     });
     if (!res.ok) throw await parseApiError(res);
     return (await res.json()) as ResidentResponse;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function getQuotaStatus(): Promise<QuotaStatus> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/quota`, { cache: "no-store" });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as QuotaStatus;
   } catch (err) {
     handleNetworkError(err);
   }

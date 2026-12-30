@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AnakRegistrationFlow } from "@/components/AnakRegistrationFlow";
-import { clearPetugasToken, getPetugasMe, getPetugasToken } from "@/lib/api";
+import { clearPetugasToken, getPetugasMe } from "@/lib/api";
 
 export default function PetugasDaftarAnakPage() {
   const router = useRouter();
@@ -20,8 +20,8 @@ export default function PetugasDaftarAnakPage() {
 
   if (!ready) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#FFF6E0] p-4">
-        <div className="rounded-[12px] border-[3px] border-[#111111] bg-white px-6 py-4 text-base font-bold text-[#111111] shadow-[4px_4px_0_#111111]">
+      <main className="glass-ambient-bg flex min-h-screen items-center justify-center p-4">
+        <div className="rounded-3xl border border-white/70 bg-white/80 px-6 py-4 text-sm font-semibold text-slate-700 shadow-sm backdrop-blur-xl">
           Memeriksa sesi petugas...
         </div>
       </main>
@@ -29,7 +29,7 @@ export default function PetugasDaftarAnakPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#FFF6E0]">
+    <main className="glass-ambient-bg min-h-screen overflow-x-hidden">
       <AnakRegistrationFlow mode="petugas" />
     </main>
   );

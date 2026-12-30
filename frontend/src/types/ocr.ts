@@ -53,6 +53,20 @@ export interface AnakPayload {
   kia_base64?: string;
 }
 
+export interface QuotaStatus {
+  dewasa_count: number;
+  dewasa_limit: number;
+  dewasa_remaining: number;
+  dewasa_closed: boolean;
+  anak_count: number;
+  anak_limit: number;
+  anak_remaining: number;
+  anak_closed: boolean;
+  total_count: number;
+  total_limit: number;
+  all_closed: boolean;
+}
+
 export interface ResidentResponse {
   id: string;
   qr_token: string;
@@ -60,6 +74,8 @@ export interface ResidentResponse {
   nik_masked: string;
   kind?: "dewasa" | "anak";
   age_years?: number | null;
+  quota_number?: number | null;
+  quota_limit?: number | null;
 }
 
 export type StaffRole = "petugas" | "admin" | "booth";
@@ -149,6 +165,8 @@ export interface AdminPetugasItem {
 
 export interface MyWargaItem {
   id: string;
+  kind?: "dewasa" | "anak";
+  quota_number?: number | null;
   qr_token: string | null;
   nama: string;
   nik: string;
@@ -164,6 +182,7 @@ export interface MyWargaItem {
 export interface AdminWargaItem {
   id: string;
   kind?: "dewasa" | "anak";
+  quota_number?: number | null;
   age_years?: number | null;
   guardian_name?: string | null;
   qr_token: string | null;
@@ -249,6 +268,7 @@ export interface AuditLogItem {
 export interface WargaDetailResponse {
   id: string;
   kind?: "dewasa" | "anak";
+  quota_number?: number | null;
   age_years?: number | null;
   usia?: number | null;
   guardian_name?: string | null;

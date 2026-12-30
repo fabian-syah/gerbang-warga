@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 import QRCode from "qrcode";
+import { useQuotaStatus } from "@/hooks/useQuotaStatus";
 import { ApiError, createAnak } from "@/lib/api";
 import { downloadQrPng } from "@/lib/qr";
 import type { ResidentResponse } from "@/types/ocr";
@@ -52,6 +53,7 @@ function fileToCompactDataUrl(file: File): Promise<string | null> {
 }
 
 export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowProps) {
+  const { quota, refresh: refreshQuota } = useQuotaStatus(15000);
   const [nama, setNama] = useState("");
   const [usia, setUsia] = useState("");
   const [guardianName, setGuardianName] = useState("");
@@ -72,6 +74,9 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
   const isUsiaInvalid =
     usiaTrimmed !== "" &&
     (!Number.isInteger(usiaNum) || usiaNum < ANAK_MIN_AGE || usiaNum > ANAK_MAX_AGE);
+
+  const isAutoClosed =
+    mode === "warga" && !ticket && Boolean(quota && (quota.all_closed || quota.anak_closed));
 
   async function handleKiaFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -131,12 +136,13 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
       });
       setTicket(saved);
       setQrDataUrl(qrImg);
+      void refreshQuota();
     } catch (err) {
       if (err instanceof ApiError && (err.status === 403 || err.code === "WARGA_BANNED")) {
         setBannedReason(err.banReason || "Wajah terdaftar dalam daftar ban.");
         setErrorMsg("Pendaftaran ditolak karena wajah sedang di-ban.");
       } else if (err instanceof ApiError && err.status === 409) {
-        setErrorMsg("Anak/wajah ini sudah terdaftar, silakan tanyakan ke petugas.");
+        setErrorMsg(err.message || "Kuota pendaftaran sudah penuh atau data sudah terdaftar.");
       } else {
         setErrorMsg(err instanceof Error ? err.message : "Gagal menyimpan pendaftaran anak.");
       }
@@ -160,150 +166,248 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
     setQrDataUrl(null);
   }
 
+  const cardClass = "rounded-3xl border border-white/70 bg-white/75 shadow-sm backdrop-blur-xl";
+  const inputClass =
+    "mt-1.5 min-h-[48px] w-full rounded-2xl border border-slate-200 bg-white/90 px-4 py-2.5 text-base font-medium text-slate-900 placeholder-slate-400 shadow-sm outline-none transition focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15";
+
   return (
-    <div className="mx-auto w-full max-w-2xl px-4 py-6 sm:px-6 sm:py-10">
-      <header className="mb-6 rounded-[12px] border-[3px] border-[#111111] bg-white p-5 shadow-[4px_4px_0_#111111] sm:p-6">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <span className="inline-block rounded-md border-2 border-[#111111] bg-[#4D7CFF] px-2.5 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
-              Pendaftaran Anak
+    <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
+      {/* Bento Header */}
+      <header className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className={`${cardClass} p-5 sm:p-6 lg:col-span-8`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center rounded-full border border-slate-200 bg-white/90 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-slate-700">
+              {mode === "petugas" ? "Pendaftaran Anak (Petugas)" : "Gerbang Warga — Anak"}
             </span>
-            <h1 className="mt-2 font-display text-2xl font-extrabold text-[#111111] sm:text-3xl">
-              {mode === "petugas" ? "Daftarkan Anak Baru" : "Daftar Anak (3–16 Tahun)"}
-            </h1>
-            <p className="mt-1 text-base text-[#111111]/80">
-              Cukup ambil selfie wajah anak, isi nama & usia (3–16 tahun), opsional foto KIA/Kartu Pelajar, dan centang persetujuan orang tua/wali.
+            <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50/90 px-3 py-1 text-xs font-semibold text-sky-800">
+              Khusus Usia 3–16 Tahun
+            </span>
+            {quota && (
+              <span
+                className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${
+                  quota.anak_closed
+                    ? "border-rose-200 bg-rose-50 text-rose-800"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                }`}
+              >
+                {quota.anak_closed
+                  ? `Kuota Anak Penuh (${quota.anak_count}/${quota.anak_limit})`
+                  : `Sisa Kuota Anak: ${quota.anak_remaining} / ${quota.anak_limit}`}
+              </span>
+            )}
+          </div>
+          <h1 className="mt-3 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+            {mode === "petugas" ? "Daftarkan Anak Baru" : "Pendaftaran Warga Anak"}
+          </h1>
+          <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-slate-600 sm:text-base">
+            Isi nama & usia anak (3–16 tahun), opsional foto KIA/Kartu Pelajar, lalu ambil selfie langsung dengan persetujuan orang tua/wali.
+          </p>
+        </div>
+
+        <div className={`${cardClass} flex flex-col justify-between gap-3 p-5 sm:p-6 lg:col-span-4`}>
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              {mode === "petugas" ? "Navigasi" : "Sudah Terdaftar?"}
+            </p>
+            <p className="mt-1 font-display text-lg font-bold text-slate-900">
+              {mode === "petugas" ? "Kembali ke Portal Petugas" : "Lupa atau kehilangan tiket QR?"}
+            </p>
+            <p className="mt-0.5 text-sm text-slate-600">
+              {mode === "petugas"
+                ? "Lanjutkan scan QR atau kelola warga pegangan."
+                : "Warga dewasa dapat mengunduh ulang QR dengan NIK 16 digit."}
             </p>
           </div>
           <Link
-            href={mode === "petugas" ? "/petugas" : "/"}
-            className="inline-flex min-h-[48px] shrink-0 items-center justify-center rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] px-4 py-2 text-base font-bold text-[#111111] shadow-[4px_4px_0_#111111] transition-transform hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-[3px] active:translate-y-[3px] active:shadow-none"
+            href={mode === "petugas" ? "/petugas" : "/cek-qr"}
+            className="inline-flex min-h-[46px] w-full items-center justify-center rounded-2xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"
           >
-            Kembali
+            {mode === "petugas" ? "Kembali ke Dashboard" : "Cek QR Saya"}
           </Link>
         </div>
+
+        {/* Bento Mini-Steps */}
+        <nav aria-label="Langkah pendaftaran anak" className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:col-span-12">
+          {[
+            { num: 1, label: "Data Anak & Usia", desc: "Usia 3–16 th", active: !ticket },
+            { num: 2, label: "Foto KIA / Pelajar", desc: "Opsional", active: Boolean(kiaPhoto) && !ticket },
+            { num: 3, label: "Selfie Live", desc: "Terbitkan QR", active: Boolean(facePhoto) || Boolean(ticket) },
+          ].map((item) => (
+            <div
+              key={item.num}
+              className={`rounded-2xl border px-3 py-2.5 backdrop-blur-md transition sm:px-4 sm:py-3 ${
+                item.active
+                  ? "border-sky-300 bg-white/95 shadow-sm ring-2 ring-sky-500/15"
+                  : "border-white/70 bg-white/60"
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold ${
+                    item.active ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-600"
+                  }`}
+                >
+                  {item.num}
+                </span>
+                <span className="truncate text-xs font-bold text-slate-900 sm:text-sm">
+                  {item.label}
+                </span>
+              </div>
+              <p className="mt-1 hidden text-xs text-slate-500 sm:block">{item.desc}</p>
+            </div>
+          ))}
+        </nav>
       </header>
 
-      {ticket && qrDataUrl ? (
-        <section className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFC700] p-5 shadow-[4px_4px_0_#111111] sm:p-7">
-          <div className="text-center">
-            <span className="inline-block rounded-md border-2 border-[#111111] bg-[#2FD27A] px-3 py-1 text-sm font-extrabold uppercase text-[#111111]">
-              Tiket Anak Siap
-            </span>
-            <h2 className="mt-3 font-display text-2xl font-extrabold text-[#111111]">
-              {ticket.nama}
-            </h2>
-            <p className="text-base font-bold text-[#111111]/80">
-              Usia: {ticket.age_years ?? usia} tahun
-            </p>
-          </div>
-
-          <div className="my-5 border-t-[3px] border-dashed border-[#111111]" />
-
-          <div className="flex flex-col items-center gap-4">
-            <div className="rounded-[12px] border-[3px] border-[#111111] bg-white p-3">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={qrDataUrl} alt={`QR Code ${ticket.nama}`} className="h-60 w-60" />
-            </div>
-            <p className="font-mono text-sm font-bold text-[#111111]">{ticket.qr_token}</p>
-            <p className="max-w-md text-center text-sm font-semibold text-[#111111]">
-              Penting: Simpan atau unduh QR ini sekarang. Demi privasi anak, tidak ada halaman pencarian publik untuk tiket anak.
-            </p>
-
-            <div className="flex w-full flex-col gap-3 sm:flex-row">
-              <button
-                type="button"
-                onClick={() => void downloadQrPng(ticket.qr_token, ticket.nama)}
-                className="min-h-[52px] flex-1 rounded-[12px] border-[3px] border-[#111111] bg-[#2FD27A] px-5 py-3 text-base font-extrabold text-[#111111] shadow-[4px_4px_0_#111111] active:translate-x-[3px] active:translate-y-[3px] active:shadow-none"
-              >
-                Download QR (PNG)
-              </button>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="min-h-[52px] rounded-[12px] border-[3px] border-[#111111] bg-white px-5 py-3 text-base font-extrabold text-[#111111] shadow-[4px_4px_0_#111111] active:translate-x-[3px] active:translate-y-[3px] active:shadow-none"
-              >
-                Daftar Anak Lain
-              </button>
-            </div>
+      {isAutoClosed && quota ? (
+        <section className={`${cardClass} p-7 text-center sm:p-10`}>
+          <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-3.5 py-1 text-xs font-bold uppercase tracking-wide text-rose-800">
+            Pendaftaran Ditutup
+          </span>
+          <h2 className="mt-4 font-display text-2xl font-bold text-slate-900 sm:text-3xl">
+            {quota.all_closed
+              ? `Kuota Pendaftaran Telah Terpenuhi (${quota.total_limit.toLocaleString("id-ID")}/${quota.total_limit.toLocaleString("id-ID")})`
+              : `Kuota Anak Sudah Penuh (${quota.anak_limit}/${quota.anak_limit})`}
+          </h2>
+          <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-600 sm:text-base">
+            Terima kasih atas antusiasme Anda. Pendaftaran anak telah ditutup otomatis karena kuota sudah tercapai.
+          </p>
+          <div className="mt-6">
+            <Link
+              href="/cek-qr"
+              className="inline-flex min-h-[50px] items-center justify-center rounded-2xl bg-slate-900 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-slate-800"
+            >
+              Cek QR Saya
+            </Link>
           </div>
         </section>
-      ) : (
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-5 rounded-[12px] border-[3px] border-[#111111] bg-white p-5 shadow-[4px_4px_0_#111111] sm:p-6"
-        >
-          {errorMsg && (
-            <div
-              role="alert"
-              className="rounded-[12px] border-[3px] border-[#111111] bg-[#FF4D4D] px-4 py-3 text-base font-bold text-white"
-            >
-              <p>{errorMsg}</p>
-              {bannedReason && <p className="mt-1 text-sm">Alasan: {bannedReason}</p>}
-            </div>
-          )}
+      ) : ticket && qrDataUrl ? (
+        <section className="mx-auto max-w-md rounded-3xl border border-white/80 bg-white/85 p-6 text-center shadow-lg backdrop-blur-xl sm:p-8">
+          <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-emerald-800">
+            Tiket Anak Siap
+          </span>
+          <h2 className="mt-3 font-display text-2xl font-bold text-slate-900">
+            {ticket.nama}
+          </h2>
+          <p className="text-sm font-semibold text-slate-600">
+            Usia: {ticket.age_years ?? usia} tahun
+          </p>
 
-          <div>
-            <label htmlFor="anak-nama" className="block text-base font-bold text-[#111111]">
-              Nama Anak *
-            </label>
-            <input
-              id="anak-nama"
-              type="text"
-              required
-              value={nama}
-              onChange={(e) => setNama(e.target.value)}
-              placeholder="Contoh: Budi Santoso"
-              className="mt-1.5 min-h-[48px] w-full rounded-[12px] border-[3px] border-[#111111] bg-white px-4 py-2.5 text-base font-medium text-[#111111] placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
-            />
+          <div className="my-5 inline-block rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={qrDataUrl} alt={`QR Code ${ticket.nama}`} className="h-60 w-60" />
           </div>
 
-          <div>
-            <label htmlFor="anak-usia" className="block text-base font-bold text-[#111111]">
-              Usia Anak (3–16 tahun) *
-            </label>
-            <input
-              id="anak-usia"
-              type="number"
-              min={ANAK_MIN_AGE}
-              max={ANAK_MAX_AGE}
-              required
-              value={usia}
-              onChange={(e) => setUsia(e.target.value)}
-              placeholder="Contoh: 8"
-              className="mt-1.5 min-h-[48px] w-full rounded-[12px] border-[3px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base font-bold text-[#111111] placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
-            />
-            {isUsiaInvalid && (
-              <p
-                role="alert"
-                className="mt-1.5 rounded-[10px] border-2 border-[#111111] bg-[#FEF2F2] px-3 py-2 text-sm font-bold text-[#991B1B]"
-              >
-                Pendaftaran anak hanya berlaku untuk usia 3 sampai 16 tahun.
-              </p>
+          <div className="space-y-1 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-left">
+            <p className="text-xs font-semibold uppercase text-slate-500">Kode Tiket</p>
+            <p className="font-mono text-sm font-bold text-slate-800">{ticket.qr_token}</p>
+            {ticket.quota_number != null && (
+              <>
+                <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Nomor Kuota</p>
+                <p className="font-mono text-sm font-bold text-emerald-700">
+                  Terdaftar pada Kuota Anak #{ticket.quota_number} /{" "}
+                  {ticket.quota_limit ?? quota?.anak_limit ?? 500}
+                </p>
+              </>
             )}
           </div>
 
-          <div>
-            <label htmlFor="anak-wali" className="block text-base font-bold text-[#111111]">
-              Nama Orang Tua / Wali (opsional)
-            </label>
-            <input
-              id="anak-wali"
-              type="text"
-              value={guardianName}
-              onChange={(e) => setGuardianName(e.target.value)}
-              placeholder="Contoh: Ibu Siti"
-              className="mt-1.5 min-h-[48px] w-full rounded-[12px] border-[3px] border-[#111111] bg-white px-4 py-2.5 text-base font-medium text-[#111111] placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#FFC700]"
-            />
+          <p className="mt-4 text-xs leading-relaxed text-slate-600">
+            Simpan atau unduh QR ini sekarang. Demi privasi anak, tidak ada halaman pencarian publik untuk tiket anak.
+          </p>
+
+          <div className="mt-5 flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={() => void downloadQrPng(ticket.qr_token, ticket.nama)}
+              className="min-h-[52px] w-full rounded-2xl bg-emerald-600 px-5 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+            >
+              Download QR (PNG)
+            </button>
+            <button
+              type="button"
+              onClick={handleReset}
+              className="min-h-[48px] w-full rounded-2xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+            >
+              Daftar Anak Lain
+            </button>
+          </div>
+        </section>
+      ) : (
+        <form onSubmit={handleSubmit} className={`${cardClass} space-y-5 p-5 sm:p-7`}>
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3 text-sm font-semibold text-rose-800"
+            >
+              <p>{errorMsg}</p>
+              {bannedReason && <p className="mt-1 text-xs">Alasan: {bannedReason}</p>}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="anak-nama" className="block text-sm font-semibold text-slate-800 sm:text-base">
+                Nama Anak <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="anak-nama"
+                type="text"
+                required
+                value={nama}
+                onChange={(e) => setNama(e.target.value)}
+                placeholder="Contoh: Budi Santoso"
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="anak-usia" className="block text-sm font-semibold text-slate-800 sm:text-base">
+                Usia Anak (3–16 tahun) <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="anak-usia"
+                type="number"
+                min={ANAK_MIN_AGE}
+                max={ANAK_MAX_AGE}
+                required
+                value={usia}
+                onChange={(e) => setUsia(e.target.value)}
+                placeholder="Contoh: 8"
+                className={`${inputClass} font-mono font-bold`}
+              />
+              {isUsiaInvalid && (
+                <p
+                  role="alert"
+                  className="mt-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800"
+                >
+                  Pendaftaran anak hanya berlaku untuk usia 3 sampai 16 tahun.
+                </p>
+              )}
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="anak-wali" className="block text-sm font-semibold text-slate-800 sm:text-base">
+                Nama Orang Tua / Wali (opsional)
+              </label>
+              <input
+                id="anak-wali"
+                type="text"
+                value={guardianName}
+                onChange={(e) => setGuardianName(e.target.value)}
+                placeholder="Contoh: Ibu Siti"
+                className={inputClass}
+              />
+            </div>
           </div>
 
           {/* Foto KIA / Kartu Pelajar (Opsional) */}
-          <div className="space-y-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white/80 p-4">
             <div>
-              <p className="text-base font-bold text-[#111111]">
+              <p className="text-sm font-bold text-slate-900 sm:text-base">
                 Foto KIA / Kartu Pelajar (Opsional)
               </p>
-              <p className="mt-0.5 text-sm text-[#111111]/75">
+              <p className="mt-0.5 text-xs text-slate-600 sm:text-sm">
                 Boleh dikosongkan. Jika ada, bisa foto langsung dari kamera atau pilih dari galeri.
               </p>
             </div>
@@ -314,7 +418,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
                 <img
                   src={kiaPhoto}
                   alt="Pratinjau KIA / Kartu Pelajar"
-                  className="max-h-56 w-full rounded-[10px] border-[2px] border-[#111111] bg-white object-contain"
+                  className="max-h-56 w-full rounded-xl border border-slate-200 bg-white object-contain"
                 />
                 <button
                   type="button"
@@ -322,7 +426,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
                     setKiaPhoto(null);
                     if (kiaGalleryRef.current) kiaGalleryRef.current.value = "";
                   }}
-                  className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-sm font-bold text-[#B91C1C]"
+                  className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                 >
                   Hapus Foto
                 </button>
@@ -333,7 +437,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
                   <button
                     type="button"
                     onClick={() => setShowKiaCamera((v) => !v)}
-                    className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-[#4D7CFF] px-4 py-2 text-sm font-bold text-white"
+                    className="min-h-[48px] rounded-2xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
                   >
                     {showKiaCamera ? "Tutup Kamera KIA" : "Foto via Kamera"}
                   </button>
@@ -347,7 +451,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
                   />
                   <label
                     htmlFor="anak-kia-gallery"
-                    className="flex min-h-[48px] cursor-pointer items-center justify-center rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-sm font-bold text-[#111111]"
+                    className="flex min-h-[48px] cursor-pointer items-center justify-center rounded-2xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
                   >
                     Pilih File / Galeri
                   </label>
@@ -368,8 +472,8 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
             )}
           </div>
 
-          <div className="rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4">
-            <p className="mb-2 text-sm font-semibold text-[#111111]/80">
+          <div className="rounded-2xl border border-slate-200 bg-white/80 p-4">
+            <p className="mb-2 text-xs font-medium text-slate-600 sm:text-sm">
               Ambil foto wajah anak langsung dari kamera sebagai identitas visual.
             </p>
             <LiveFaceCamera
@@ -381,12 +485,12 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
             />
           </div>
 
-          <label className="flex cursor-pointer items-start gap-3 rounded-[12px] border-[3px] border-[#111111] bg-[#FFF6E0] p-4 text-base font-semibold text-[#111111]">
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-white/80 p-4 text-sm font-medium text-slate-700 sm:text-base">
             <input
               type="checkbox"
               checked={consentGuardian}
               onChange={(e) => setConsentGuardian(e.target.checked)}
-              className="mt-1 h-5 w-5 shrink-0 accent-[#111111]"
+              className="mt-1 h-5 w-5 shrink-0 accent-emerald-600"
             />
             <span>
               Saya sebagai orang tua/wali menyetujui pendaftaran dan pemrosesan foto wajah anak untuk keperluan tiket acara (sesuai UU PDP, selfie anak akan dihapus otomatis setelah masa retensi).
@@ -396,7 +500,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
           <button
             type="submit"
             disabled={submitting || !facePhoto || !consentGuardian || isUsiaInvalid || !usiaTrimmed}
-            className="min-h-[56px] w-full rounded-[12px] border-[3px] border-[#111111] bg-[#2FD27A] px-6 py-3 text-lg font-extrabold text-[#111111] shadow-[4px_4px_0_#111111] transition-transform hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-[3px] active:translate-y-[3px] active:shadow-none disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none"
+            className="min-h-[54px] w-full rounded-2xl bg-emerald-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
           >
             {submitting ? "Menyimpan..." : "Simpan & Buat Tiket QR Anak"}
           </button>

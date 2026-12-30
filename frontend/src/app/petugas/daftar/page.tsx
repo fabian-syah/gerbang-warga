@@ -2,8 +2,8 @@ import { KtpRegistrationFlow } from "@/components/KtpRegistrationFlow";
 
 export default function PetugasDaftarPage() {
   return (
-    <main className="min-h-screen bg-[#FFF6E0]">
-      <KtpRegistrationFlow mode="petugas" />
+    <main className="glass-ambient-bg min-h-screen overflow-x-hidden">
+      <KtpRegistrationFlow mode="petugas" variant="glass" />
     </main>
   );
 }

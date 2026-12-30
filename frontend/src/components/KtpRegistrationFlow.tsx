@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
+import { useQuotaStatus } from "@/hooks/useQuotaStatus";
 import { calculateAgeWib } from "@/lib/age";
 import { ApiError, createResident, getOcrJob, getPublicConfig, submitOcrJob } from "@/lib/api";
 import { downloadQrPng } from "@/lib/qr";
@@ -160,6 +161,7 @@ export function KtpRegistrationFlow({
   variant,
 }: KtpRegistrationFlowProps) {
   const isGlass = (variant ?? (mode === "warga" ? "glass" : "neobrutal")) === "glass";
+  const { quota, refresh: refreshQuota } = useQuotaStatus(15000);
   const [step, setStep] = useState<Step>("upload");
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -337,7 +339,7 @@ export function KtpRegistrationFlow({
     if (mode === "warga") {
       const check = calculateAgeWib(form.tanggal_lahir ?? "");
       if (check.status === "empty") {
-        setErrorMsg("Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–40 tahun.");
+        setErrorMsg("Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–50 tahun.");
         return;
       }
       if (check.status === "invalid") {
@@ -387,6 +389,7 @@ export function KtpRegistrationFlow({
       });
       setTicket(saved);
       setQrDataUrl(qrImg);
+      void refreshQuota();
       setStep("ticket");
     } catch (err) {
       if (err instanceof ApiError && (err.status === 403 || err.code === "WARGA_BANNED")) {
@@ -437,19 +440,16 @@ export function KtpRegistrationFlow({
     mode === "warga"
       ? ageCheck.status !== "ok" || !ageCheck.eligible
       : ageCheck.status === "invalid" || (ageCheck.status === "ok" && !ageCheck.eligible);
+  const isAutoClosed =
+    mode === "warga" && step !== "ticket" && Boolean(quota && (quota.all_closed || quota.dewasa_closed));
 
-  const cardClass = isGlass
-    ? "rounded-3xl border border-white/70 bg-white/75 shadow-sm backdrop-blur-xl"
-    : "nb-card bg-white";
-  const inputClass = isGlass
-    ? "mt-1.5 min-h-[48px] w-full rounded-2xl border border-slate-200 bg-white/90 px-4 py-2.5 text-base font-medium text-slate-900 placeholder-slate-400 shadow-sm outline-none transition focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15"
-    : "nb-input mt-1.5 w-full px-3.5 py-2.5 text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC700]";
-  const primaryBtnClass = isGlass
-    ? "min-h-[52px] rounded-2xl bg-emerald-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
-    : "nb-btn min-h-[52px] bg-[#2FD27A] px-6 py-3 text-base font-extrabold text-[#111111] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] disabled:shadow-none";
-  const secondaryBtnClass = isGlass
-    ? "inline-flex min-h-[48px] items-center justify-center rounded-2xl border border-slate-200 bg-white/90 px-5 py-2.5 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-white"
-    : "nb-btn inline-flex min-h-[48px] items-center justify-center bg-white px-5 py-3 text-base font-extrabold text-[#111111]";
+  const cardClass = "rounded-3xl border border-white/70 bg-white/75 shadow-sm backdrop-blur-xl";
+  const inputClass =
+    "mt-1.5 min-h-[48px] w-full rounded-2xl border border-slate-200 bg-white/90 px-4 py-2.5 text-base font-medium text-slate-900 placeholder-slate-400 shadow-sm outline-none transition focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15";
+  const primaryBtnClass =
+    "min-h-[52px] rounded-2xl bg-emerald-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500";
+  const secondaryBtnClass =
+    "inline-flex min-h-[48px] items-center justify-center rounded-2xl border border-slate-200 bg-white/90 px-5 py-2.5 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-white";
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
@@ -462,8 +462,21 @@ export function KtpRegistrationFlow({
                 Gerbang Warga
               </span>
               <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-xs font-semibold text-emerald-800">
-                Khusus Usia 17–40 Tahun
+                Khusus Usia 17–50 Tahun
               </span>
+              {quota && (
+                <span
+                  className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${
+                    quota.dewasa_closed
+                      ? "border-rose-200 bg-rose-50 text-rose-800"
+                      : "border-sky-200 bg-sky-50 text-sky-800"
+                  }`}
+                >
+                  {quota.dewasa_closed
+                    ? `Kuota Dewasa Penuh (${quota.dewasa_count}/${quota.dewasa_limit})`
+                    : `Sisa Kuota Dewasa: ${quota.dewasa_remaining} / ${quota.dewasa_limit}`}
+                </span>
+              )}
             </div>
             <h1 className="mt-3 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
               Pendaftaran Warga Dewasa
@@ -501,7 +514,7 @@ export function KtpRegistrationFlow({
           >
             {[
               { num: 1, label: "Foto e-KTP", desc: "Kamera / Galeri", active: stepIndex === 1 || stepIndex === 2, done: stepIndex > 2 },
-              { num: 2, label: "Cek Data & Usia", desc: "Usia 17–40 th", active: stepIndex === 3, done: stepIndex > 3 },
+              { num: 2, label: "Cek Data & Usia", desc: "Usia 17–50 th", active: stepIndex === 3, done: stepIndex > 3 },
               { num: 3, label: "Selfie Live", desc: "Terbitkan QR", active: stepIndex === 4, done: false },
             ].map((item) => (
               <div
@@ -643,7 +656,31 @@ export function KtpRegistrationFlow({
         </div>
       )}
 
-      {step === "upload" && (
+      {isAutoClosed && quota ? (
+        <section className={`${cardClass} p-7 text-center sm:p-10`}>
+          <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-3.5 py-1 text-xs font-bold uppercase tracking-wide text-rose-800">
+            Pendaftaran Ditutup
+          </span>
+          <h2 className="mt-4 font-display text-2xl font-bold text-slate-900 sm:text-3xl">
+            {quota.all_closed
+              ? `Kuota Pendaftaran Telah Terpenuhi (${quota.total_limit.toLocaleString("id-ID")}/${quota.total_limit.toLocaleString("id-ID")})`
+              : `Kuota Dewasa Sudah Penuh (${quota.dewasa_limit}/${quota.dewasa_limit})`}
+          </h2>
+          <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-600 sm:text-base">
+            Terima kasih atas antusiasme Anda. Pendaftaran baru sudah ditutup otomatis karena kuota telah tercapai. Jika sudah mendaftar sebelumnya, Anda tetap dapat mengunduh ulang tiket QR Anda.
+          </p>
+          <div className="mt-6">
+            <Link
+              href="/cek-qr"
+              className="inline-flex min-h-[50px] items-center justify-center rounded-2xl bg-slate-900 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-slate-800"
+            >
+              Cek QR Saya
+            </Link>
+          </div>
+        </section>
+      ) : (
+        <>
+          {step === "upload" && (
         <section className={`${cardClass} p-5 sm:p-7`}>
           <div className="space-y-5">
             <div>
@@ -735,7 +772,7 @@ export function KtpRegistrationFlow({
                 className="mt-1 h-5 w-5 shrink-0 accent-emerald-600"
               />
               <span>
-                Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga (khusus usia 17–40 tahun).
+                Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga (khusus usia 17–50 tahun).
               </span>
             </label>
 
@@ -1101,6 +1138,15 @@ export function KtpRegistrationFlow({
             <p className="font-mono text-base font-bold text-slate-900">{ticket.nik_masked}</p>
             <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Kode Tiket</p>
             <p className="font-mono text-sm font-semibold text-slate-600">{ticket.qr_token}</p>
+            {ticket.quota_number != null && (
+              <>
+                <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Nomor Kuota</p>
+                <p className="font-mono text-sm font-bold text-emerald-700">
+                  Terdaftar pada Kuota Dewasa #{ticket.quota_number} /{" "}
+                  {ticket.quota_limit ?? quota?.dewasa_limit ?? 500}
+                </p>
+              </>
+            )}
           </div>
 
           <div className="mt-6 flex flex-col gap-3">
@@ -1121,13 +1167,15 @@ export function KtpRegistrationFlow({
             {mode === "petugas" && (
               <Link
                 href="/petugas"
-                className="nb-btn inline-flex min-h-[52px] w-full items-center justify-center bg-[#4D7CFF] px-5 py-3 text-base font-extrabold text-white"
+                className="inline-flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-slate-900 px-5 py-3 text-base font-semibold text-white transition hover:bg-slate-800"
               >
                 Kembali ke Dashboard Petugas
               </Link>
             )}
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

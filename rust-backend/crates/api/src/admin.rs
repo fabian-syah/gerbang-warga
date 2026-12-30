@@ -399,6 +399,7 @@ fn map_admin_warga_row(
 
     let id: Uuid = r.get("id");
     let kind: String = r.get("kind");
+    let quota_number: Option<i32> = r.get("quota_number");
     let age_years: Option<i16> = r.get("age_years");
     let qr_token: Option<String> = r.get("qr_token");
     let is_banned: bool = r.get("is_banned");
@@ -412,6 +413,7 @@ fn map_admin_warga_row(
     serde_json::json!({
         "id": id,
         "kind": kind,
+        "quota_number": quota_number,
         "age_years": age_years,
         "guardian_name": guardian_name,
         "qr_token": qr_token,
@@ -471,7 +473,7 @@ pub(crate) async fn admin_list_warga(
         })?;
 
         let rows = sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
                     is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents \
              WHERE ($1::text IS NULL OR kind = $1) \
@@ -519,7 +521,7 @@ pub(crate) async fn admin_list_warga(
         let nik_hash = hash_nik(q_raw, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         let rows = sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
                     is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents \
              WHERE nik_hash = $1 \
@@ -568,7 +570,7 @@ pub(crate) async fn admin_list_warga(
         // Path C: Partial name/NIK search (single SQL query with WHERE filters, decrypt only nama/nik before slicing)
         let q_lower = q_trimmed.unwrap_or("").to_lowercase();
         let rows = sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
                     is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents \
              WHERE ($1::text IS NULL OR kind = $1) \
@@ -802,6 +804,7 @@ pub(crate) async fn admin_delete_warga(
     )
     .await;
     emit_event(&state, "warga_deleted");
+    emit_event(&state, "quota_updated");
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -1122,7 +1125,7 @@ pub(crate) async fn petugas_my_warga(
     let (_, session) = require_petugas(&state, &headers).await?;
 
     let rows = sqlx::query(
-        "SELECT r.id, r.qr_token, r.nik_enc, r.nama_enc, r.face_enc, \
+        "SELECT r.id, r.kind, r.quota_number, r.qr_token, r.nik_enc, r.nama_enc, r.face_enc, \
                 r.is_banned, r.ban_reason, r.registered_by, r.created_at, \
                 (SELECT COUNT(*) FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $1) AS total_by_me, \
                 (SELECT k.waktu_masuk FROM kunjungan k WHERE k.warga_id = r.id AND k.petugas_id = $1 ORDER BY k.waktu_masuk DESC LIMIT 1) AS last_visit_at, \
@@ -1198,6 +1201,8 @@ pub(crate) async fn petugas_my_warga(
             .and_then(|b| String::from_utf8(b).ok());
 
         let id: Uuid = r.get("id");
+        let kind: String = r.get("kind");
+        let quota_number: Option<i32> = r.get("quota_number");
         let qr_token: Option<String> = r.get("qr_token");
         let ban_reason: Option<String> = r.get("ban_reason");
         let created_at: DateTime<Utc> = r.get("created_at");
@@ -1207,6 +1212,8 @@ pub(crate) async fn petugas_my_warga(
 
         items.push(serde_json::json!({
             "id": id,
+            "kind": kind,
+            "quota_number": quota_number,
             "qr_token": qr_token,
             "nama": nama,
             "nik": nik,

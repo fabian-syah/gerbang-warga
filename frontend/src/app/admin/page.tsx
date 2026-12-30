@@ -30,6 +30,8 @@ import {
   getPetugasToken,
   petugasLogout,
 } from "@/lib/api";
+import { QuotaWidget } from "@/components/QuotaWidget";
+import { useQuotaStatus } from "@/hooks/useQuotaStatus";
 import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { downloadQrPng } from "@/lib/qr";
 import type {
@@ -253,10 +255,14 @@ export default function AdminDashboardPage() {
     };
   }, []);
 
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { quota, refresh: refreshQuota } = useQuotaStatus(15000);
+
   const handleRealtimeEvent = useCallback(() => {
     if (!token || !session) return;
     void loadTabData(tab, token);
-  }, [token, session, tab, loadTabData]);
+    void refreshQuota();
+  }, [token, session, tab, loadTabData, refreshQuota]);
 
   const { isLive } = useRealtimeEvents(Boolean(session), handleRealtimeEvent);
 
@@ -418,85 +424,200 @@ export default function AdminDashboardPage() {
 
   if (loadingAuth) {
     return (
-      <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-12 text-center text-base text-[#475569]">
-        Memuat dashboard admin...
+      <main className="glass-ambient-bg flex min-h-screen items-center justify-center px-4 py-12">
+        <div className="rounded-3xl border border-white/70 bg-white/80 px-6 py-4 text-sm font-semibold text-slate-700 shadow-sm backdrop-blur-xl">
+          Memuat dashboard admin...
+        </div>
       </main>
     );
   }
 
   if (!session) return null;
 
+  const adminTabs: [Tab, string][] = [
+    ["ringkasan", "Ringkasan"],
+    ["warga", "Warga"],
+    ["petugas", "Petugas"],
+    ["bans", "Daftar Ban"],
+    ["logs", "Log Kunjungan"],
+    ["undian", "Undian"],
+    ["golden", "Golden Ticket"],
+    ["audit", "Audit Log"],
+  ];
+
+  const selectTab = (key: Tab) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setTab(key);
+    setMobileMenuOpen(false);
+  };
+
   return (
-    <main className="min-h-screen overflow-x-hidden bg-[#FFF6E0] px-4 py-6 sm:px-6 sm:py-10">
-      <div className="mx-auto w-full max-w-6xl space-y-6">
-        <header className="nb-card bg-white p-5 sm:p-6">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="flex items-center gap-2">
-                <p className="text-sm font-semibold uppercase tracking-wide text-[#111111]">
-                  Gerbang Warga — Admin
+    <main className="glass-ambient-bg min-h-screen overflow-x-hidden px-3 py-4 sm:px-5 sm:py-6">
+      {/* Mobile / Tablet Slide-Over Drawer */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu navigasi admin"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col gap-4 overflow-y-auto border-r border-white/70 bg-white/95 p-5 shadow-xl backdrop-blur-xl">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Gerbang Warga
                 </p>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-                    isLive
-                      ? "border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46]"
-                      : "border-[#111111] bg-[#F1F5F9] text-[#64748B]"
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${isLive ? "bg-[#2FD27A]" : "bg-[#94A3B8]"}`}
-                  />
-                  {isLive ? "Live" : "Offline"}
-                </span>
+                <p className="font-display text-lg font-bold text-slate-900">Panel Admin</p>
               </div>
-              <h1 className="mt-1 text-2xl font-bold text-[#111111]">
-                Dashboard Admin
-              </h1>
-              <p className="text-sm text-[#475569]">Masuk sebagai {session.nama}</p>
-            </div>
-            <div className="flex flex-wrap gap-3">
               <button
                 type="button"
-                onClick={handleLogout}
-                className="min-h-[48px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2 text-base font-medium text-[#111111] hover:bg-[#F1F5F9]"
+                onClick={() => setMobileMenuOpen(false)}
+                className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
               >
-                Keluar
+                Tutup
               </button>
             </div>
+            <nav className="space-y-1">
+              {adminTabs.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => selectTab(key)}
+                  className={`flex min-h-[44px] w-full items-center rounded-2xl px-4 text-left text-sm font-semibold transition ${
+                    tab === key
+                      ? "bg-slate-900 text-white shadow-sm"
+                      : "text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+            <QuotaWidget quota={quota} compact />
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="mt-auto min-h-[44px] w-full rounded-2xl border border-slate-200 bg-white px-4 text-sm font-semibold text-rose-700 hover:bg-rose-50"
+            >
+              Keluar
+            </button>
+          </aside>
+        </div>
+      )}
+
+      <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 lg:flex-row lg:items-start">
+        {/* Desktop Floating Sidebar */}
+        <aside className="hidden w-72 shrink-0 flex-col gap-4 rounded-3xl border border-white/80 bg-white/80 p-5 shadow-md backdrop-blur-xl lg:sticky lg:top-6 lg:flex">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-700">
+                Admin
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                  isLive ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${isLive ? "bg-emerald-500" : "bg-slate-400"}`}
+                />
+                {isLive ? "Live" : "Offline"}
+              </span>
+            </div>
+            <h1 className="mt-2 font-display text-xl font-bold text-slate-900">
+              Gerbang Warga
+            </h1>
+            <p className="truncate text-xs font-medium text-slate-500">{session.nama}</p>
           </div>
 
-          <nav className="mt-5 flex flex-wrap gap-2">
-            {(
-              [
-                ["ringkasan", "Ringkasan"],
-                ["warga", "Warga"],
-                ["petugas", "Petugas"],
-                ["bans", "Daftar Ban"],
-                ["logs", "Log Kunjungan"],
-                ["undian", "Undian"],
-                ["golden", "Golden Ticket"],
-                ["audit", "Audit Log"],
-              ] as [Tab, string][]
-            ).map(([key, label]) => (
+          <QuotaWidget quota={quota} compact />
+
+          <nav className="space-y-1">
+            {adminTabs.map(([key, label]) => (
               <button
                 key={key}
                 type="button"
-                onClick={() => {
-                  setErrorMsg(null);
-                  setSuccessMsg(null);
-                  setTab(key);
-                }}
-                className={`min-h-[48px] rounded-lg border px-4 py-2 text-base font-semibold ${
+                onClick={() => selectTab(key)}
+                className={`flex min-h-[42px] w-full items-center rounded-2xl px-3.5 text-left text-sm font-semibold transition ${
                   tab === key
-                    ? "border-[#111111] bg-[#4D7CFF] text-white"
-                    : "border-[#111111] bg-[#FFF6E0] text-[#111111] hover:bg-[#F1F5F9]"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "text-slate-700 hover:bg-slate-100/80"
                 }`}
               >
                 {label}
               </button>
             ))}
           </nav>
-        </header>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="min-h-[42px] w-full rounded-2xl border border-slate-200 bg-white/90 px-4 text-sm font-semibold text-rose-700 transition hover:bg-rose-50"
+          >
+            Keluar
+          </button>
+        </aside>
+
+        {/* Main Content Area */}
+        <div className="min-w-0 flex-1 space-y-5">
+          {/* Mobile / Tablet Compact Top Bar */}
+          <header className="rounded-3xl border border-white/80 bg-white/80 p-4 shadow-sm backdrop-blur-xl lg:hidden">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <p className="truncate font-display text-lg font-bold text-slate-900">
+                    Dashboard Admin
+                  </p>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      isLive ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${isLive ? "bg-emerald-500" : "bg-slate-400"}`}
+                    />
+                    {isLive ? "Live" : "Offline"}
+                  </span>
+                </div>
+                <p className="truncate text-xs text-slate-500">{session.nama}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="min-h-[42px] shrink-0 rounded-2xl bg-slate-900 px-4 text-sm font-semibold text-white"
+              >
+                Menu
+              </button>
+            </div>
+            <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+              {adminTabs.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => selectTab(key)}
+                  className={`min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold transition ${
+                    tab === key
+                      ? "bg-slate-900 text-white"
+                      : "border border-slate-200 bg-white text-slate-700"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </header>
+
+          {/* Quota Summary Banner on Ringkasan */}
+          {tab === "ringkasan" && (
+            <div className="lg:hidden">
+              <QuotaWidget quota={quota} />
+            </div>
+          )}
 
         {errorMsg && (
           <div className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-5 py-4 text-base font-medium text-[#991B1B]">
@@ -586,14 +707,21 @@ export default function AdminDashboardPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-lg font-bold text-[#111111]">{w.nama}</p>
                         <span
-                          className={`rounded px-2 py-0.5 text-xs font-bold uppercase ${
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase ${
                             w.kind === "anak"
-                              ? "bg-[#4D7CFF] text-white"
-                              : "bg-[#E2E8F0] text-[#111111]"
+                              ? "bg-sky-100 text-sky-800"
+                              : "bg-slate-200 text-slate-800"
                           }`}
                         >
                           {w.kind === "anak" ? `Anak${w.age_years ? ` (${w.age_years} th)` : ""}` : "Dewasa"}
                         </span>
+                        {w.quota_number != null && (
+                          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">
+                            {w.kind === "anak"
+                              ? `Anak #${w.quota_number} / ${quota?.anak_limit ?? 500}`
+                              : `Dewasa #${w.quota_number} / ${quota?.dewasa_limit ?? 500}`}
+                          </span>
+                        )}
                         {w.is_banned && (
                           <span className="rounded bg-[#FF4D4D] px-2 py-0.5 text-xs font-bold text-white">
                             DI-BAN
@@ -1313,6 +1441,7 @@ export default function AdminDashboardPage() {
             )}
           </section>
         )}
+        </div>
       </div>
 
       {/* Modal Tambah / Edit Petugas */}

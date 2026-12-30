@@ -68,6 +68,9 @@ pub(crate) struct AppState {
     face_match_threshold: f32,
     require_head_turn: bool,
     require_face_detection: bool,
+    quota_dewasa: i64,
+    quota_anak: i64,
+    quota_since: Option<DateTime<Utc>>,
     retention_days: i64,
     cookie_secure: bool,
     allow_query_token: bool,
@@ -750,7 +753,7 @@ fn validate_adult_age_wib(extra: &serde_json::Value) -> Result<i32, (StatusCode,
     if raw_dob.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
-            "Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–40 tahun.",
+            "Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–50 tahun.",
         ));
     }
 
@@ -774,11 +777,11 @@ fn validate_adult_age_wib(extra: &serde_json::Value) -> Result<i32, (StatusCode,
         ));
     }
 
-    if !(17..=40).contains(&age) {
+    if !(17..=50).contains(&age) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             format!(
-                "Pendaftaran khusus untuk usia 17 sampai 40 tahun. Usia terdeteksi: {age} tahun."
+                "Pendaftaran khusus untuk usia 17 sampai 50 tahun. Usia terdeteksi: {age} tahun."
             ),
         ));
     }
@@ -1013,12 +1016,65 @@ async fn insert_resident_inner(
     let id = Uuid::new_v4();
     let qr_token = format!("GW-{}", Uuid::new_v4().simple());
 
+    // Atomic quota check + sequential quota_number assignment inside PostgreSQL transaction
+    let mut tx = state.db.begin().await.map_err(|e| {
+        error!("dewasa begin tx error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memulai transaksi pendaftaran")
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock(72026001)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            error!("dewasa quota lock error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mengunci kuota pendaftaran")
+        })?;
+    let counts = sqlx::query(
+        "SELECT \
+            COUNT(*) FILTER (WHERE kind = 'dewasa') AS dewasa_count, \
+            COUNT(*) FILTER (WHERE kind = 'anak') AS anak_count \
+         FROM residents \
+         WHERE ($1::timestamptz IS NULL OR created_at >= $1)",
+    )
+    .bind(state.quota_since)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        error!("dewasa quota count error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa kuota pendaftaran")
+    })?;
+    let dewasa_count: i64 = counts.get("dewasa_count");
+    let anak_count: i64 = counts.get("anak_count");
+    let total_count = dewasa_count + anak_count;
+    let total_limit = state.quota_dewasa + state.quota_anak;
+
+    if total_count >= total_limit {
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "QUOTA_FULL",
+            format!(
+                "Pendaftaran ditutup — kuota pendaftaran telah terpenuhi ({total_limit}/{total_limit})."
+            ),
+        ));
+    }
+    if dewasa_count >= state.quota_dewasa {
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "QUOTA_FULL",
+            format!(
+                "Kuota pendaftaran warga dewasa sudah penuh ({}/{}).",
+                state.quota_dewasa, state.quota_dewasa
+            ),
+        ));
+    }
+    let quota_number = (dewasa_count + 1) as i32;
+
     // Check ban match before saving (enforced above).
     sqlx::query(
-        "INSERT INTO residents (id, kind, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at) \
-         VALUES ($1, 'dewasa', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+        "INSERT INTO residents (id, kind, quota_number, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at) \
+         VALUES ($1, 'dewasa', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(id)
+    .bind(quota_number)
     .bind(&qr_token)
     .bind(&nik_hash)
     .bind(&nik_enc)
@@ -1033,11 +1089,16 @@ async fn insert_resident_inner(
     .bind(&liveness_challenge)
     .bind(registered_by)
     .bind(Utc::now())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| {
         error!("db insert error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal simpan data")
+    })?;
+
+    tx.commit().await.map_err(|e| {
+        error!("dewasa commit tx error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyelesaikan pendaftaran")
     })?;
 
     if let Some(emb) = new_emb_vec {
@@ -1050,6 +1111,7 @@ async fn insert_resident_inner(
     }
 
     emit_event(state, "warga_registered");
+    emit_event(state, "quota_updated");
 
     Ok((
         StatusCode::CREATED,
@@ -1057,9 +1119,55 @@ async fn insert_resident_inner(
             "id": id,
             "qr_token": qr_token,
             "nama": nama,
+            "kind": "dewasa",
+            "quota_number": quota_number,
+            "quota_limit": state.quota_dewasa,
             "nik_masked": mask_nik(nik),
         })),
     ))
+}
+
+async fn get_quota_status(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let row = sqlx::query(
+        "SELECT \
+            COUNT(*) FILTER (WHERE kind = 'dewasa') AS dewasa_count, \
+            COUNT(*) FILTER (WHERE kind = 'anak') AS anak_count \
+         FROM residents \
+         WHERE ($1::timestamptz IS NULL OR created_at >= $1)",
+    )
+    .bind(state.quota_since)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| {
+        error!("quota status db error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat status kuota")
+    })?;
+
+    let dewasa_count: i64 = row.get("dewasa_count");
+    let anak_count: i64 = row.get("anak_count");
+    let total_count = dewasa_count + anak_count;
+    let total_limit = state.quota_dewasa + state.quota_anak;
+    let dewasa_remaining = (state.quota_dewasa - dewasa_count).max(0);
+    let anak_remaining = (state.quota_anak - anak_count).max(0);
+    let all_closed = total_count >= total_limit;
+    let dewasa_closed = all_closed || dewasa_count >= state.quota_dewasa;
+    let anak_closed = all_closed || anak_count >= state.quota_anak;
+
+    Ok(Json(serde_json::json!({
+        "dewasa_count": dewasa_count,
+        "dewasa_limit": state.quota_dewasa,
+        "dewasa_remaining": dewasa_remaining,
+        "dewasa_closed": dewasa_closed,
+        "anak_count": anak_count,
+        "anak_limit": state.quota_anak,
+        "anak_remaining": anak_remaining,
+        "anak_closed": anak_closed,
+        "total_count": total_count,
+        "total_limit": total_limit,
+        "all_closed": all_closed,
+    })))
 }
 
 async fn public_config(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -1184,13 +1292,66 @@ async fn insert_anak_inner(
     let qr_token = format!("GW-{}", Uuid::new_v4().simple());
     let now = Utc::now();
 
+    // Atomic quota check + sequential quota_number assignment inside PostgreSQL transaction
+    let mut tx = state.db.begin().await.map_err(|e| {
+        error!("anak begin tx error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memulai transaksi pendaftaran anak")
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock(72026001)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            error!("anak quota lock error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mengunci kuota pendaftaran")
+        })?;
+    let counts = sqlx::query(
+        "SELECT \
+            COUNT(*) FILTER (WHERE kind = 'dewasa') AS dewasa_count, \
+            COUNT(*) FILTER (WHERE kind = 'anak') AS anak_count \
+         FROM residents \
+         WHERE ($1::timestamptz IS NULL OR created_at >= $1)",
+    )
+    .bind(state.quota_since)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        error!("anak quota count error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memeriksa kuota pendaftaran")
+    })?;
+    let dewasa_count: i64 = counts.get("dewasa_count");
+    let anak_count: i64 = counts.get("anak_count");
+    let total_count = dewasa_count + anak_count;
+    let total_limit = state.quota_dewasa + state.quota_anak;
+
+    if total_count >= total_limit {
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "QUOTA_FULL",
+            format!(
+                "Pendaftaran ditutup — kuota pendaftaran telah terpenuhi ({total_limit}/{total_limit})."
+            ),
+        ));
+    }
+    if anak_count >= state.quota_anak {
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "QUOTA_FULL",
+            format!(
+                "Kuota pendaftaran warga anak sudah penuh ({}/{}).",
+                state.quota_anak, state.quota_anak
+            ),
+        ));
+    }
+    let quota_number = (anak_count + 1) as i32;
+
     sqlx::query(
         "INSERT INTO residents \
-         (id, kind, qr_token, nik_hash, nik_enc, nama_enc, age_years, guardian_name_enc, consent_guardian_at, \
+         (id, kind, quota_number, qr_token, nik_hash, nik_enc, nama_enc, age_years, guardian_name_enc, consent_guardian_at, \
           payload_enc, face_enc, face_thumb_enc, face_embedding, kia_enc, registered_by, consent_at) \
-         VALUES ($1, 'anak', $2, NULL, NULL, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $6)",
+         VALUES ($1, 'anak', $2, $3, NULL, NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $7)",
     )
     .bind(id)
+    .bind(quota_number)
     .bind(&qr_token)
     .bind(&nama_enc)
     .bind(body.usia)
@@ -1202,14 +1363,20 @@ async fn insert_anak_inner(
     .bind(&face_embedding_bytes)
     .bind(&kia_enc)
     .bind(registered_by)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| {
         error!("anak insert db error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan pendaftaran anak")
     })?;
 
+    tx.commit().await.map_err(|e| {
+        error!("anak commit tx error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyelesaikan pendaftaran anak")
+    })?;
+
     emit_event(state, "warga_registered");
+    emit_event(state, "quota_updated");
 
     Ok((
         StatusCode::CREATED,
@@ -1219,6 +1386,8 @@ async fn insert_anak_inner(
             "nama": nama,
             "kind": "anak",
             "age_years": body.usia,
+            "quota_number": quota_number,
+            "quota_limit": state.quota_anak,
             "nik_masked": "-",
         })),
     ))
@@ -1446,7 +1615,7 @@ async fn lookup_warga_inner(
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE id = $1 OR qr_token = $2",
         )
@@ -1458,7 +1627,7 @@ async fn lookup_warga_inner(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
         )
@@ -1467,7 +1636,7 @@ async fn lookup_warga_inner(
         .await
     } else {
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE qr_token = $1",
         )
@@ -1485,6 +1654,7 @@ async fn lookup_warga_inner(
 
     let warga_id: Uuid = row.get("id");
     let kind: String = row.get("kind");
+    let quota_number: Option<i32> = row.get("quota_number");
     let age_years: Option<i16> = row.get("age_years");
     let guardian_name_enc: Option<Vec<u8>> = row.get("guardian_name_enc");
     let qr_token: Option<String> = row.get("qr_token");
@@ -1730,6 +1900,7 @@ async fn lookup_warga_inner(
     Ok(Json(serde_json::json!({
         "id": warga_id,
         "kind": kind,
+        "quota_number": quota_number,
         "age_years": age_years,
         "usia": age_years,
         "guardian_name": guardian_name,
@@ -2491,6 +2662,16 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
         .execute(db)
         .await;
 
+    // 011_quota_number.sql schema update (idempotent)
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS quota_number INTEGER")
+        .execute(db)
+        .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_residents_kind_created_at ON residents (kind, created_at)",
+    )
+    .execute(db)
+    .await;
+
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())
         .trim()
@@ -2634,6 +2815,22 @@ async fn main() -> anyhow::Result<()> {
             .as_str(),
         "1" | "true" | "yes"
     );
+    let quota_dewasa: i64 = std::env::var("QUOTA_DEWASA")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(500);
+    let quota_anak: i64 = std::env::var("QUOTA_ANAK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(500);
+    let quota_since: Option<DateTime<Utc>> = std::env::var("QUOTA_SINCE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+        .map(|dt| dt.with_timezone(&Utc));
     let retention_days: i64 = std::env::var("RETENTION_DAYS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -2726,6 +2923,9 @@ async fn main() -> anyhow::Result<()> {
         face_match_threshold,
         require_head_turn,
         require_face_detection,
+        quota_dewasa,
+        quota_anak,
+        quota_since,
         retention_days,
         cookie_secure,
         allow_query_token,
@@ -2790,6 +2990,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/api/v1/config/public", get(public_config))
+        .route("/api/v1/quota", get(get_quota_status))
         .route("/api/v1/ocr/jobs", post(create_ocr_job))
         .route("/api/v1/ocr/jobs/:job_id", get(get_ocr_job))
         .route("/api/v1/ocr/jobs/:job_id/events", get(stream_ocr_job))
