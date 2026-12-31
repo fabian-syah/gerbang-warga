@@ -200,13 +200,25 @@ export async function getQuotaStatus(): Promise<QuotaStatus> {
 
 export async function getPublicQrByNik(
   nik: string
-): Promise<{ qr_token: string; nama_masked: string }> {
+): Promise<{
+  qr_token: string;
+  qr_issued_at?: string | null;
+  qr_expires_at?: string | null;
+  is_expired?: boolean;
+  nama_masked: string;
+}> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/warga/qr-by-nik/${encodeURIComponent(nik)}`, {
       credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
-    return (await res.json()) as { qr_token: string; nama_masked: string };
+    return (await res.json()) as {
+      qr_token: string;
+      qr_issued_at?: string | null;
+      qr_expires_at?: string | null;
+      is_expired?: boolean;
+      nama_masked: string;
+    };
   } catch (err) {
     handleNetworkError(err);
   }
@@ -652,6 +664,23 @@ export async function adminDeleteWarga(_token: string, id: string): Promise<void
       credentials: "include",
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminBulkDeleteWarga(
+  ids: string[]
+): Promise<{ ok: boolean; deleted: number }> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/warga/bulk-delete`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as { ok: boolean; deleted: number };
   } catch (err) {
     handleNetworkError(err);
   }

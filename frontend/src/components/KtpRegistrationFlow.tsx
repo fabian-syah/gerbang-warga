@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { useQuotaStatus } from "@/hooks/useQuotaStatus";
+import { useRegistrationLocation } from "@/hooks/useRegistrationLocation";
 import { calculateAgeWib } from "@/lib/age";
 import { ApiError, createResident, getOcrJob, getPublicConfig, submitOcrJob } from "@/lib/api";
 import { downloadQrPng } from "@/lib/qr";
@@ -162,6 +163,7 @@ export function KtpRegistrationFlow({
 }: KtpRegistrationFlowProps) {
   const isGlass = (variant ?? (mode === "warga" ? "glass" : "neobrutal")) === "glass";
   const { quota, refresh: refreshQuota } = useQuotaStatus(15000);
+  const geo = useRegistrationLocation(mode === "warga");
   const [step, setStep] = useState<Step>("upload");
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -336,6 +338,10 @@ export function KtpRegistrationFlow({
       setErrorMsg("Silakan proses foto e-KTP yang valid terlebih dahulu.");
       return;
     }
+    if (mode === "warga" && !geo.location) {
+      setErrorMsg("Izin lokasi (GPS) wajib diberikan sebelum mendaftar.");
+      return;
+    }
     if (mode === "warga") {
       const check = calculateAgeWib(form.tanggal_lahir ?? "");
       if (check.status === "empty") {
@@ -379,6 +385,10 @@ export function KtpRegistrationFlow({
           edited_after_ocr: editedFields.length > 0,
           edited_fields: editedFields,
           liveness_challenge: livenessChallenge ?? undefined,
+          reg_latitude: geo.location?.latitude,
+          reg_longitude: geo.location?.longitude,
+          reg_accuracy: geo.location?.accuracy,
+          reg_location_label: geo.location?.label,
         },
         mode === "petugas" ? "cookie" : null
       );
@@ -1061,6 +1071,44 @@ export function KtpRegistrationFlow({
                 />
               </div>
 
+              {mode === "warga" && (
+                <div
+                  className={`rounded-2xl border p-4 text-sm ${
+                    geo.status === "granted"
+                      ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
+                      : "border-amber-300 bg-amber-50/90 text-amber-950"
+                  }`}
+                >
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="font-bold">
+                        {geo.status === "granted" && geo.location
+                          ? "Lokasi Pendaftaran Terdeteksi"
+                          : geo.status === "loading"
+                            ? "Meminta izin lokasi (GPS)..."
+                            : "Izin Lokasi Wajib Diaktifkan"}
+                      </p>
+                      <p className="mt-0.5 text-xs">
+                        {geo.status === "granted" && geo.location
+                          ? `Koordinat: ${geo.location.label} (±${Math.round(geo.location.accuracy)}m)`
+                          : geo.errorMsg ||
+                            "Klik izinkan lokasi agar tombol Simpan & Buat QR dapat digunakan."}
+                      </p>
+                    </div>
+                    {geo.status !== "granted" && (
+                      <button
+                        type="button"
+                        onClick={geo.requestLocation}
+                        disabled={geo.status === "loading"}
+                        className="min-h-[40px] shrink-0 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                      >
+                        {geo.status === "loading" ? "Memuat..." : "Coba Ambil Lokasi Lagi"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div
                 className={
                   isGlass
@@ -1077,7 +1125,7 @@ export function KtpRegistrationFlow({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || isAgeBlocked || !ktpVerified}
+                  disabled={submitting || isAgeBlocked || !ktpVerified || (mode === "warga" && !geo.location)}
                   className={primaryBtnClass}
                 >
                   {submitting ? "Menyimpan..." : "Simpan & Buat QR"}
@@ -1138,6 +1186,22 @@ export function KtpRegistrationFlow({
             <p className="font-mono text-base font-bold text-slate-900">{ticket.nik_masked}</p>
             <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Kode Tiket</p>
             <p className="font-mono text-sm font-semibold text-slate-600">{ticket.qr_token}</p>
+            {ticket.qr_expires_at && (
+              <>
+                <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Berlaku Hingga</p>
+                <p className="text-sm font-bold text-slate-900">
+                  {new Date(ticket.qr_expires_at).toLocaleString("id-ID", {
+                    timeZone: "Asia/Jakarta",
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}{" "}
+                  WIB (24 jam)
+                </p>
+              </>
+            )}
             {ticket.quota_number != null && (
               <>
                 <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Nomor Kuota</p>

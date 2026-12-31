@@ -71,6 +71,7 @@ pub(crate) struct AppState {
     quota_dewasa: i64,
     quota_anak: i64,
     quota_since: Option<DateTime<Utc>>,
+    qr_ttl_hours: i64,
     retention_days: i64,
     cookie_secure: bool,
     allow_query_token: bool,
@@ -701,8 +702,58 @@ struct ResidentReq {
     edited_fields: Vec<String>,
     #[serde(default)]
     liveness_challenge: Option<String>,
+    #[serde(default)]
+    reg_latitude: Option<f64>,
+    #[serde(default)]
+    reg_longitude: Option<f64>,
+    #[serde(default)]
+    reg_accuracy: Option<f64>,
+    #[serde(default)]
+    reg_location_label: Option<String>,
     #[serde(flatten)]
     extra: serde_json::Value,
+}
+
+fn validate_and_normalize_geo(
+    lat: Option<f64>,
+    lng: Option<f64>,
+    acc: Option<f64>,
+    label: Option<String>,
+    required: bool,
+) -> Result<(Option<f64>, Option<f64>, Option<f64>, Option<String>), (StatusCode, Json<ErrorBody>)> {
+    match (lat, lng) {
+        (Some(la), Some(lo)) => {
+            if !la.is_finite() || !lo.is_finite() || !(-90.0..=90.0).contains(&la) || !(-180.0..=180.0).contains(&lo) {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Koordinat lokasi tidak valid. Pastikan izin lokasi/GPS perangkat aktif.",
+                ));
+            }
+            let clean_acc = acc.filter(|a| a.is_finite() && *a >= 0.0);
+            let clean_label = label
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some(format!("{la:.5}, {lo:.5}")));
+            Ok((Some(la), Some(lo), clean_acc, clean_label))
+        }
+        _ if required => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Izin lokasi (GPS) wajib diberikan sebelum mendaftar.",
+        )),
+        _ => Ok((None, None, None, None)),
+    }
+}
+
+pub(crate) fn is_qr_expired(qr_expires_at: Option<DateTime<Utc>>) -> bool {
+    matches!(qr_expires_at, Some(exp) if Utc::now() > exp)
+}
+
+pub(crate) fn qr_expired_error() -> (StatusCode, Json<ErrorBody>) {
+    api_error_coded(
+        StatusCode::GONE,
+        "QR_EXPIRED",
+        "QR code sudah kedaluwarsa (berlaku 24 jam). Silakan daftar ulang hari ini.",
+    )
 }
 
 pub(crate) async fn write_audit_log(
@@ -807,10 +858,18 @@ async fn insert_resident_inner(
     }
     validate_nik(nik).map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))?;
 
-    // Enforce adult age 17–40 years (WIB / UTC+7) on public registration endpoint
+    // Enforce adult age 17–50 years (WIB / UTC+7) on public registration endpoint
     if registered_by.is_none() {
         let _age = validate_adult_age_wib(&body.extra)?;
     }
+
+    let (reg_lat, reg_lng, reg_acc, reg_label) = validate_and_normalize_geo(
+        body.reg_latitude,
+        body.reg_longitude,
+        body.reg_accuracy,
+        body.reg_location_label.clone(),
+        registered_by.is_none(),
+    )?;
 
     let mut face_enc: Option<Vec<u8>> = None;
     let mut face_thumb_enc: Option<Vec<u8>> = None;
@@ -1015,6 +1074,8 @@ async fn insert_resident_inner(
 
     let id = Uuid::new_v4();
     let qr_token = format!("GW-{}", Uuid::new_v4().simple());
+    let qr_issued_at = Utc::now();
+    let qr_expires_at = qr_issued_at + chrono::Duration::hours(state.qr_ttl_hours);
 
     // Atomic quota check + sequential quota_number assignment inside PostgreSQL transaction
     let mut tx = state.db.begin().await.map_err(|e| {
@@ -1070,12 +1131,14 @@ async fn insert_resident_inner(
 
     // Check ban match before saving (enforced above).
     sqlx::query(
-        "INSERT INTO residents (id, kind, quota_number, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at) \
-         VALUES ($1, 'dewasa', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+        "INSERT INTO residents (id, kind, quota_number, qr_token, qr_issued_at, qr_expires_at, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, face_embedding, ktp_enc, edited_after_ocr, edited_fields, liveness_challenge, registered_by, consent_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label) \
+         VALUES ($1, 'dewasa', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)",
     )
     .bind(id)
     .bind(quota_number)
     .bind(&qr_token)
+    .bind(qr_issued_at)
+    .bind(qr_expires_at)
     .bind(&nik_hash)
     .bind(&nik_enc)
     .bind(&nama_enc)
@@ -1088,7 +1151,11 @@ async fn insert_resident_inner(
     .bind(&edited_fields_json)
     .bind(&liveness_challenge)
     .bind(registered_by)
-    .bind(Utc::now())
+    .bind(qr_issued_at)
+    .bind(reg_lat)
+    .bind(reg_lng)
+    .bind(reg_acc)
+    .bind(&reg_label)
     .execute(&mut *tx)
     .await
     .map_err(|e| {
@@ -1118,11 +1185,17 @@ async fn insert_resident_inner(
         Json(serde_json::json!({
             "id": id,
             "qr_token": qr_token,
+            "qr_issued_at": qr_issued_at,
+            "qr_expires_at": qr_expires_at,
             "nama": nama,
             "kind": "dewasa",
             "quota_number": quota_number,
             "quota_limit": state.quota_dewasa,
             "nik_masked": mask_nik(nik),
+            "reg_latitude": reg_lat,
+            "reg_longitude": reg_lng,
+            "reg_accuracy": reg_acc,
+            "reg_location_label": reg_label,
         })),
     ))
 }
@@ -1173,6 +1246,7 @@ async fn get_quota_status(
 async fn public_config(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "require_head_turn": state.require_head_turn,
+        "qr_ttl_hours": state.qr_ttl_hours,
     }))
 }
 
@@ -1186,6 +1260,14 @@ struct AnakReq {
     face_base64: String,
     #[serde(default, alias = "kia_image")]
     kia_base64: Option<String>,
+    #[serde(default)]
+    reg_latitude: Option<f64>,
+    #[serde(default)]
+    reg_longitude: Option<f64>,
+    #[serde(default)]
+    reg_accuracy: Option<f64>,
+    #[serde(default)]
+    reg_location_label: Option<String>,
 }
 
 async fn insert_anak_inner(
@@ -1291,6 +1373,15 @@ async fn insert_anak_inner(
     let id = Uuid::new_v4();
     let qr_token = format!("GW-{}", Uuid::new_v4().simple());
     let now = Utc::now();
+    let qr_expires_at = now + chrono::Duration::hours(state.qr_ttl_hours);
+
+    let (reg_lat, reg_lng, reg_acc, reg_label) = validate_and_normalize_geo(
+        body.reg_latitude,
+        body.reg_longitude,
+        body.reg_accuracy,
+        body.reg_location_label.clone(),
+        registered_by.is_none(),
+    )?;
 
     // Atomic quota check + sequential quota_number assignment inside PostgreSQL transaction
     let mut tx = state.db.begin().await.map_err(|e| {
@@ -1346,13 +1437,15 @@ async fn insert_anak_inner(
 
     sqlx::query(
         "INSERT INTO residents \
-         (id, kind, quota_number, qr_token, nik_hash, nik_enc, nama_enc, age_years, guardian_name_enc, consent_guardian_at, \
-          payload_enc, face_enc, face_thumb_enc, face_embedding, kia_enc, registered_by, consent_at) \
-         VALUES ($1, 'anak', $2, $3, NULL, NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $7)",
+         (id, kind, quota_number, qr_token, qr_issued_at, qr_expires_at, nik_hash, nik_enc, nama_enc, age_years, guardian_name_enc, consent_guardian_at, \
+          payload_enc, face_enc, face_thumb_enc, face_embedding, kia_enc, registered_by, consent_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label) \
+         VALUES ($1, 'anak', $2, $3, $4, $5, NULL, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $9, $16, $17, $18, $19)",
     )
     .bind(id)
     .bind(quota_number)
     .bind(&qr_token)
+    .bind(now)
+    .bind(qr_expires_at)
     .bind(&nama_enc)
     .bind(body.usia)
     .bind(&guardian_name_enc)
@@ -1363,6 +1456,10 @@ async fn insert_anak_inner(
     .bind(&face_embedding_bytes)
     .bind(&kia_enc)
     .bind(registered_by)
+    .bind(reg_lat)
+    .bind(reg_lng)
+    .bind(reg_acc)
+    .bind(&reg_label)
     .execute(&mut *tx)
     .await
     .map_err(|e| {
@@ -1383,12 +1480,18 @@ async fn insert_anak_inner(
         Json(serde_json::json!({
             "id": id,
             "qr_token": qr_token,
+            "qr_issued_at": now,
+            "qr_expires_at": qr_expires_at,
             "nama": nama,
             "kind": "anak",
             "age_years": body.usia,
             "quota_number": quota_number,
             "quota_limit": state.quota_anak,
             "nik_masked": "-",
+            "reg_latitude": reg_lat,
+            "reg_longitude": reg_lng,
+            "reg_accuracy": reg_acc,
+            "reg_location_label": reg_label,
         })),
     ))
 }
@@ -1616,7 +1719,7 @@ async fn lookup_warga_inner(
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $3 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, qr_issued_at, qr_expires_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $3 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE id = $1 OR qr_token = $2",
         )
@@ -1629,7 +1732,7 @@ async fn lookup_warga_inner(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $2 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, qr_issued_at, qr_expires_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $2 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1",
         )
@@ -1639,7 +1742,7 @@ async fn lookup_warga_inner(
         .await
     } else {
         sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $2 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, qr_issued_at, qr_expires_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label, nik_hash, nik_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, CASE WHEN $2 THEN ktp_enc ELSE NULL END AS ktp_enc, face_embedding, \
                     edited_after_ocr, edited_fields, liveness_challenge, is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents WHERE qr_token = $1",
         )
@@ -1662,6 +1765,16 @@ async fn lookup_warga_inner(
     let age_years: Option<i16> = row.get("age_years");
     let guardian_name_enc: Option<Vec<u8>> = row.get("guardian_name_enc");
     let qr_token: Option<String> = row.get("qr_token");
+    let qr_issued_at: Option<DateTime<Utc>> = row.get("qr_issued_at");
+    let qr_expires_at: Option<DateTime<Utc>> = row.get("qr_expires_at");
+    let qr_expired = is_qr_expired(qr_expires_at);
+    if !include_ktp_photo && qr_expired {
+        return Err(qr_expired_error());
+    }
+    let reg_latitude: Option<f64> = row.get("reg_latitude");
+    let reg_longitude: Option<f64> = row.get("reg_longitude");
+    let reg_accuracy: Option<f64> = row.get("reg_accuracy");
+    let reg_location_label: Option<String> = row.get("reg_location_label");
     let nik_hash: Option<Vec<u8>> = row.get("nik_hash");
     let nik_enc: Option<Vec<u8>> = row.get("nik_enc");
     let nama_enc: Vec<u8> = row.get("nama_enc");
@@ -1913,6 +2026,13 @@ async fn lookup_warga_inner(
         "usia": age_years,
         "guardian_name": guardian_name,
         "qr_token": qr_token,
+        "qr_issued_at": qr_issued_at,
+        "qr_expires_at": qr_expires_at,
+        "qr_expired": qr_expired,
+        "reg_latitude": reg_latitude,
+        "reg_longitude": reg_longitude,
+        "reg_accuracy": reg_accuracy,
+        "reg_location_label": reg_location_label,
         "nik": nik,
         "nama": nama,
         "thumbnail_url": thumbnail_url,
@@ -1971,7 +2091,7 @@ async fn petugas_checkin_fast(
 
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, kind, quota_number, nama_enc, is_banned, ban_reason \
+            "SELECT id, kind, quota_number, qr_expires_at, nama_enc, is_banned, ban_reason \
              FROM residents WHERE id = $1 OR qr_token = $2 FOR UPDATE",
         )
         .bind(uuid_val)
@@ -1982,7 +2102,7 @@ async fn petugas_checkin_fast(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         sqlx::query(
-            "SELECT id, kind, quota_number, nama_enc, is_banned, ban_reason \
+            "SELECT id, kind, quota_number, qr_expires_at, nama_enc, is_banned, ban_reason \
              FROM residents WHERE nik_hash = $1 ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
         )
         .bind(&nik_hash)
@@ -1990,7 +2110,7 @@ async fn petugas_checkin_fast(
         .await
     } else {
         sqlx::query(
-            "SELECT id, kind, quota_number, nama_enc, is_banned, ban_reason \
+            "SELECT id, kind, quota_number, qr_expires_at, nama_enc, is_banned, ban_reason \
              FROM residents WHERE qr_token = $1 FOR UPDATE",
         )
         .bind(key)
@@ -2009,6 +2129,10 @@ async fn petugas_checkin_fast(
     let warga_id: Uuid = row.get("id");
     let kind: String = row.get("kind");
     let quota_number: Option<i32> = row.get("quota_number");
+    let qr_expires_at: Option<DateTime<Utc>> = row.get("qr_expires_at");
+    if is_qr_expired(qr_expires_at) {
+        return Err(qr_expired_error());
+    }
     let nama_enc: Vec<u8> = row.get("nama_enc");
     let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
         .ok()
@@ -2072,7 +2196,7 @@ async fn petugas_checkin_fast(
         .filter(|n| !n.is_empty());
     let nomor_undian = match manual_nomor_undian {
         Some(n) => n,
-        None => next_auto_nomor_undian(&mut tx).await?,
+        None => next_auto_nomor_undian(&mut tx, &kind).await?,
     };
 
     let visit_id = Uuid::new_v4();
@@ -2090,15 +2214,6 @@ async fn petugas_checkin_fast(
     .execute(&mut *tx)
     .await
     .map_err(|e| {
-        if let sqlx::Error::Database(db_err) = &e {
-            if db_err.code().as_deref() == Some("23505") {
-                return api_error_coded(
-                    StatusCode::CONFLICT,
-                    "DUPLICATE_NOMOR_UNDIAN",
-                    "Nomor undian sudah digunakan oleh warga lain",
-                );
-            }
-        }
         error!("fast checkin insert error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencatat check-in")
     })?;
@@ -2138,36 +2253,26 @@ async fn petugas_lookup_warga(
 
 async fn next_auto_nomor_undian(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    kind: &str,
 ) -> Result<String, (StatusCode, Json<ErrorBody>)> {
-    loop {
-        let seq: i64 = sqlx::query_scalar("SELECT nextval('nomor_undian_seq')")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|e| {
-                error!("nextval nomor_undian_seq error: {}", e);
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Gagal membuat nomor undian otomatis",
-                )
-            })?;
-        let candidate = format!("U-{seq:04}");
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM kunjungan WHERE nomor_undian = $1)",
-        )
-        .bind(&candidate)
+    let is_anak = kind.eq_ignore_ascii_case("anak");
+    let seq_query = if is_anak {
+        "SELECT nextval('nomor_undian_anak_seq')"
+    } else {
+        "SELECT nextval('nomor_undian_dewasa_seq')"
+    };
+    let seq: i64 = sqlx::query_scalar(seq_query)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| {
-            error!("check nomor_undian exists error: {}", e);
+            error!("nextval nomor_undian error (kind={kind}): {}", e);
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Gagal memeriksa nomor undian otomatis",
+                "Gagal membuat nomor undian otomatis",
             )
         })?;
-        if !exists {
-            return Ok(candidate);
-        }
-    }
+    let prefix = if is_anak { "A" } else { "D" };
+    Ok(format!("{prefix}-{seq:04}"))
 }
 
 #[derive(Deserialize)]
@@ -2220,7 +2325,7 @@ async fn record_visit_inner(
 
         // Lock resident row to prevent double-click / concurrent check-in race conditions
         let ban_row = sqlx::query(
-            "SELECT id, is_banned, ban_reason FROM residents WHERE id = $1 FOR UPDATE",
+            "SELECT id, kind, qr_expires_at, is_banned, ban_reason FROM residents WHERE id = $1 FOR UPDATE",
         )
         .bind(warga_id)
         .fetch_optional(&mut *tx)
@@ -2231,6 +2336,11 @@ async fn record_visit_inner(
         })?;
         let ban_row = ban_row
             .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"))?;
+        let resident_kind: String = ban_row.get("kind");
+        let qr_expires_at: Option<DateTime<Utc>> = ban_row.get("qr_expires_at");
+        if is_qr_expired(qr_expires_at) {
+            return Err(qr_expired_error());
+        }
         let is_banned: bool = ban_row.get("is_banned");
         if is_banned {
             let ban_reason: Option<String> = ban_row.get("ban_reason");
@@ -2279,7 +2389,7 @@ async fn record_visit_inner(
 
         let assigned_nomor = match manual_nomor_undian {
             Some(n) => n,
-            None => next_auto_nomor_undian(&mut tx).await?,
+            None => next_auto_nomor_undian(&mut tx, &resident_kind).await?,
         };
         final_nomor_undian = Some(assigned_nomor.clone());
 
@@ -2297,15 +2407,6 @@ async fn record_visit_inner(
         .execute(&mut *tx)
         .await
         .map_err(|e| {
-            if let sqlx::Error::Database(db_err) = &e {
-                if db_err.code().as_deref() == Some("23505") {
-                    return api_error_coded(
-                        StatusCode::CONFLICT,
-                        "DUPLICATE_NOMOR_UNDIAN",
-                        "Nomor undian sudah digunakan oleh warga lain",
-                    );
-                }
-            }
             error!("insert kunjungan db error: {}", e);
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal mencatat kunjungan")
         })?;
@@ -2905,11 +3006,55 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS quota_number INTEGER")
         .execute(db)
         .await;
-    let _ = sqlx::query(
+    sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_residents_kind_created_at ON residents (kind, created_at)",
     )
     .execute(db)
+    .await?;
+
+    // 012_qr_expiry_undian_geo.sql schema update (idempotent)
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS qr_issued_at TIMESTAMPTZ")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS qr_expires_at TIMESTAMPTZ")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS reg_latitude DOUBLE PRECISION")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS reg_longitude DOUBLE PRECISION")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS reg_accuracy DOUBLE PRECISION")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE residents ADD COLUMN IF NOT EXISTS reg_location_label TEXT")
+        .execute(db)
+        .await;
+    let _ = sqlx::query(
+        "UPDATE residents \
+         SET qr_issued_at = COALESCE(qr_issued_at, created_at), \
+             qr_expires_at = COALESCE(qr_expires_at, created_at + INTERVAL '24 hours') \
+         WHERE qr_expires_at IS NULL",
+    )
+    .execute(db)
     .await;
+    let _ = sqlx::query("DROP INDEX IF EXISTS idx_kunjungan_nomor_undian_unique")
+        .execute(db)
+        .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_kunjungan_nomor_undian \
+         ON kunjungan (nomor_undian) \
+         WHERE nomor_undian IS NOT NULL AND nomor_undian <> ''",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query("CREATE SEQUENCE IF NOT EXISTS nomor_undian_anak_seq START WITH 1 INCREMENT BY 1")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("CREATE SEQUENCE IF NOT EXISTS nomor_undian_dewasa_seq START WITH 1 INCREMENT BY 1")
+        .execute(db)
+        .await;
 
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())
@@ -3070,6 +3215,11 @@ async fn main() -> anyhow::Result<()> {
         .filter(|s| !s.is_empty())
         .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
         .map(|dt| dt.with_timezone(&Utc));
+    let qr_ttl_hours: i64 = std::env::var("QR_TTL_HOURS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&h| h > 0)
+        .unwrap_or(24);
     let retention_days: i64 = std::env::var("RETENTION_DAYS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -3165,6 +3315,7 @@ async fn main() -> anyhow::Result<()> {
         quota_dewasa,
         quota_anak,
         quota_since,
+        qr_ttl_hours,
         retention_days,
         cookie_secure,
         allow_query_token,
@@ -3268,6 +3419,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/admin/petugas", get(admin::admin_list_petugas).post(admin::admin_create_petugas))
         .route("/api/v1/admin/petugas/:id", put(admin::admin_update_petugas).delete(admin::admin_delete_petugas))
         .route("/api/v1/admin/warga", get(admin::admin_list_warga))
+        .route("/api/v1/admin/warga/bulk-delete", post(admin::admin_bulk_delete_warga))
         .route("/api/v1/admin/warga/:id/detail", get(admin::admin_get_warga_detail))
         .route("/api/v1/admin/warga/:id", put(admin::admin_update_warga).delete(admin::admin_delete_warga))
         .route("/api/v1/admin/warga/:id/ban", post(admin::admin_ban_warga))

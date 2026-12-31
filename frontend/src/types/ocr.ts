@@ -42,6 +42,10 @@ export interface ResidentPayload {
   agama?: string;
   status_perkawinan?: string;
   pekerjaan?: string;
+  reg_latitude?: number;
+  reg_longitude?: number;
+  reg_accuracy?: number;
+  reg_location_label?: string;
 }
 
 export interface AnakPayload {
@@ -51,6 +55,10 @@ export interface AnakPayload {
   guardian_name?: string;
   face_base64: string;
   kia_base64?: string;
+  reg_latitude?: number;
+  reg_longitude?: number;
+  reg_accuracy?: number;
+  reg_location_label?: string;
 }
 
 export interface QuotaStatus {
@@ -70,6 +78,8 @@ export interface QuotaStatus {
 export interface ResidentResponse {
   id: string;
   qr_token: string;
+  qr_issued_at?: string | null;
+  qr_expires_at?: string | null;
   nama: string;
   nik_masked: string;
   kind?: "dewasa" | "anak";
@@ -186,6 +196,13 @@ export interface AdminWargaItem {
   age_years?: number | null;
   guardian_name?: string | null;
   qr_token: string | null;
+  qr_issued_at?: string | null;
+  qr_expires_at?: string | null;
+  qr_expired?: boolean;
+  reg_latitude?: number | null;
+  reg_longitude?: number | null;
+  reg_accuracy?: number | null;
+  reg_location_label?: string | null;
   nik: string;
   nama: string;
   biodata: Record<string, string | undefined>;
@@ -273,6 +290,13 @@ export interface WargaDetailResponse {
   usia?: number | null;
   guardian_name?: string | null;
   qr_token: string | null;
+  qr_issued_at?: string | null;
+  qr_expires_at?: string | null;
+  qr_expired?: boolean;
+  reg_latitude?: number | null;
+  reg_longitude?: number | null;
+  reg_accuracy?: number | null;
+  reg_location_label?: string | null;
   nik: string;
   nama: string;
   biodata: Record<string, string | undefined>;
@@ -305,6 +329,7 @@ export interface UndianPesertaItem {
   nama: string;
   nik: string;
   nomor_undian: string;
+  is_duplicate?: boolean;
   waktu_masuk: string;
   is_banned: boolean;
   sudah_menang: boolean;

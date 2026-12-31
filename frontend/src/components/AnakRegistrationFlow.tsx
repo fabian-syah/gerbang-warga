@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import QRCode from "qrcode";
 import { useQuotaStatus } from "@/hooks/useQuotaStatus";
+import { useRegistrationLocation } from "@/hooks/useRegistrationLocation";
 import { ApiError, createAnak } from "@/lib/api";
 import { downloadQrPng } from "@/lib/qr";
 import type { ResidentResponse } from "@/types/ocr";
@@ -54,6 +55,7 @@ function fileToCompactDataUrl(file: File): Promise<string | null> {
 
 export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowProps) {
   const { quota, refresh: refreshQuota } = useQuotaStatus(15000);
+  const geo = useRegistrationLocation(mode === "warga");
   const [nama, setNama] = useState("");
   const [usia, setUsia] = useState("");
   const [guardianName, setGuardianName] = useState("");
@@ -115,6 +117,10 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
       setErrorMsg("Selfie wajah anak wajib diambil langsung dari kamera.");
       return;
     }
+    if (mode === "warga" && !geo.location) {
+      setErrorMsg("Izin lokasi (GPS) wajib diberikan sebelum mendaftar.");
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -126,6 +132,10 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
           guardian_name: guardianName.trim() || undefined,
           face_base64: facePhoto,
           kia_base64: kiaPhoto ?? undefined,
+          reg_latitude: geo.location?.latitude,
+          reg_longitude: geo.location?.longitude,
+          reg_accuracy: geo.location?.accuracy,
+          reg_location_label: geo.location?.label,
         },
         mode === "petugas" ? "cookie" : null
       );
@@ -301,6 +311,22 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
           <div className="space-y-1 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-left">
             <p className="text-xs font-semibold uppercase text-slate-500">Kode Tiket</p>
             <p className="font-mono text-sm font-bold text-slate-800">{ticket.qr_token}</p>
+            {ticket.qr_expires_at && (
+              <>
+                <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Berlaku Hingga</p>
+                <p className="text-sm font-bold text-slate-900">
+                  {new Date(ticket.qr_expires_at).toLocaleString("id-ID", {
+                    timeZone: "Asia/Jakarta",
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}{" "}
+                  WIB (24 jam)
+                </p>
+              </>
+            )}
             {ticket.quota_number != null && (
               <>
                 <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Nomor Kuota</p>
@@ -497,9 +523,54 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
             </span>
           </label>
 
+          {mode === "warga" && (
+            <div
+              className={`rounded-2xl border p-4 text-sm ${
+                geo.status === "granted"
+                  ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
+                  : "border-amber-300 bg-amber-50/90 text-amber-950"
+              }`}
+            >
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="font-bold">
+                    {geo.status === "granted" && geo.location
+                      ? "Lokasi Pendaftaran Terdeteksi"
+                      : geo.status === "loading"
+                        ? "Meminta izin lokasi (GPS)..."
+                        : "Izin Lokasi Wajib Diaktifkan"}
+                  </p>
+                  <p className="mt-0.5 text-xs">
+                    {geo.status === "granted" && geo.location
+                      ? `Koordinat: ${geo.location.label} (±${Math.round(geo.location.accuracy)}m)`
+                      : geo.errorMsg ||
+                        "Klik izinkan lokasi agar tombol Simpan & Buat Tiket QR Anak dapat digunakan."}
+                  </p>
+                </div>
+                {geo.status !== "granted" && (
+                  <button
+                    type="button"
+                    onClick={geo.requestLocation}
+                    disabled={geo.status === "loading"}
+                    className="min-h-[40px] shrink-0 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    {geo.status === "loading" ? "Memuat..." : "Coba Ambil Lokasi Lagi"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={submitting || !facePhoto || !consentGuardian || isUsiaInvalid || !usiaTrimmed}
+            disabled={
+              submitting ||
+              !facePhoto ||
+              !consentGuardian ||
+              isUsiaInvalid ||
+              !usiaTrimmed ||
+              (mode === "warga" && !geo.location)
+            }
             className="min-h-[54px] w-full rounded-2xl bg-emerald-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
           >
             {submitting ? "Menyimpan..." : "Simpan & Buat Tiket QR Anak"}

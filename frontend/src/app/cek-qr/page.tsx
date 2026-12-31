@@ -15,6 +15,8 @@ function CekQrContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<{
     qr_token: string;
+    qr_expires_at?: string | null;
+    is_expired?: boolean;
     nama_masked: string;
     qr_img: string;
   } | null>(null);
@@ -32,6 +34,8 @@ function CekQrContent() {
       const qrImg = await generateQrDataUrl(data.qr_token);
       setResult({
         qr_token: data.qr_token,
+        qr_expires_at: data.qr_expires_at,
+        is_expired: data.is_expired,
         nama_masked: data.nama_masked,
         qr_img: qrImg,
       });
@@ -121,6 +125,27 @@ function CekQrContent() {
               <p className="mt-1 font-display text-xl font-bold text-slate-900">
                 {result.nama_masked}
               </p>
+
+              {result.qr_expires_at && (
+                <p
+                  className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-semibold ${
+                    result.is_expired
+                      ? "bg-rose-100 text-rose-800"
+                      : "bg-white/90 text-emerald-800"
+                  }`}
+                >
+                  {result.is_expired
+                    ? "QR sudah kedaluwarsa — silakan daftar ulang hari ini"
+                    : `Berlaku s.d. ${new Date(result.qr_expires_at).toLocaleString("id-ID", {
+                        timeZone: "Asia/Jakarta",
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })} WIB`}
+                </p>
+              )}
 
               <div className="my-4 inline-block rounded-2xl border border-white bg-white p-3 shadow-sm">
                 {/* eslint-disable-next-line @next/next/no-img-element */}

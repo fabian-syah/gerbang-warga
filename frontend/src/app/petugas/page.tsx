@@ -1205,7 +1205,7 @@ function PetugasDashboardContent() {
                 type="text"
                 value={nomorUndian}
                 onChange={(e) => setNomorUndian(e.target.value)}
-                placeholder="Kosongkan untuk otomatis (U-0001) atau ketik manual"
+                placeholder="Kosongkan untuk otomatis (D-0001 / A-0001) atau ketik manual"
                 className="mt-1.5 min-h-[48px] w-full rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5 font-mono text-base text-[#111111] placeholder-[#94A3B8] focus:border-[#111111] focus:outline-none"
               />
 

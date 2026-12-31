@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   adminBanWarga,
+  adminBulkDeleteWarga,
   adminCreatePetugas,
   adminDeleteLog,
   adminDeletePetugas,
@@ -130,6 +131,51 @@ export default function AdminDashboardPage() {
   const [banModal, setBanModal] = useState<{ id: string; nama: string; reason: string } | null>(
     null
   );
+
+  const [selectedWargaIds, setSelectedWargaIds] = useState<string[]>([]);
+  const [bulkDeleteBusy, setBulkDeleteBusy] = useState(false);
+  const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+
+  const allVisibleSelected =
+    wargaItems.length > 0 && wargaItems.every((item) => selectedWargaIds.includes(item.id));
+
+  function toggleSelectAllVisible() {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(wargaItems.map((i) => i.id));
+      setSelectedWargaIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedWargaIds((prev) => {
+        const merged = new Set(prev);
+        for (const item of wargaItems) merged.add(item.id);
+        return Array.from(merged);
+      });
+    }
+  }
+
+  function toggleSelectWarga(id: string) {
+    setSelectedWargaIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  async function handleConfirmBulkDelete() {
+    if (!token || selectedWargaIds.length === 0 || bulkDeleteBusy) return;
+    setBulkDeleteBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await adminBulkDeleteWarga(selectedWargaIds);
+      setShowBulkDeleteModal(false);
+      setSelectedWargaIds([]);
+      await loadTabData("warga", token);
+      void refreshQuota();
+      setSuccessMsg(`${res.deleted} data warga berhasil dihapus.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menghapus data warga terpilih.");
+    } finally {
+      setBulkDeleteBusy(false);
+    }
+  }
 
   const [wargaDetailModal, setWargaDetailModal] = useState<AdminWargaItem | null>(null);
   const [detailPhotos, setDetailPhotos] = useState<{
@@ -695,6 +741,41 @@ export default function AdminDashboardPage() {
               </select>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border-[2px] border-[#111111] bg-white px-4 py-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm font-bold text-[#111111]">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAllVisible}
+                  disabled={wargaItems.length === 0}
+                  className="h-4 w-4 accent-[#111111]"
+                />
+                Select All ({wargaItems.length} tampil)
+              </label>
+
+              {selectedWargaIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-[#FFC700] px-3 py-1 text-xs font-extrabold text-[#111111]">
+                    {selectedWargaIds.length} warga dipilih
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWargaIds([])}
+                    className="min-h-[38px] rounded-[10px] border-[2px] border-[#111111] bg-white px-3 text-xs font-bold text-[#111111]"
+                  >
+                    Batal Pilih
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkDeleteModal(true)}
+                    className="min-h-[38px] rounded-[10px] border-[2px] border-[#111111] bg-[#FF4D4D] px-3 text-xs font-bold text-white"
+                  >
+                    Hapus Terpilih
+                  </button>
+                </div>
+              )}
+            </div>
+
             <div className="space-y-3">
               {wargaItems.length === 0 ? (
                 <p className="py-6 text-center text-base text-[#475569]">Tidak ada data warga.</p>
@@ -702,39 +783,74 @@ export default function AdminDashboardPage() {
                 wargaItems.map((w) => (
                   <div
                     key={w.id}
-                    className="flex flex-col gap-3 rounded-[10px] border-[2px] border-[#111111] bg-[#FFF6E0] p-4 lg:flex-row lg:items-center lg:justify-between"
+                    className={`flex flex-col gap-3 rounded-[10px] border-[2px] border-[#111111] p-4 lg:flex-row lg:items-center lg:justify-between ${
+                      selectedWargaIds.includes(w.id) ? "bg-[#FEF08A]" : "bg-[#FFF6E0]"
+                    }`}
                   >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-lg font-bold text-[#111111]">{w.nama}</p>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase ${
-                            w.kind === "anak"
-                              ? "bg-sky-100 text-sky-800"
-                              : "bg-slate-200 text-slate-800"
-                          }`}
-                        >
-                          {w.kind === "anak" ? `Anak${w.age_years ? ` (${w.age_years} th)` : ""}` : "Dewasa"}
-                        </span>
-                        {w.quota_number != null && (
-                          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">
-                            {w.kind === "anak"
-                              ? `Anak #${w.quota_number} / ${quota?.anak_limit ?? 500}`
-                              : `Dewasa #${w.quota_number} / ${quota?.dewasa_limit ?? 500}`}
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedWargaIds.includes(w.id)}
+                        onChange={() => toggleSelectWarga(w.id)}
+                        aria-label={`Pilih ${w.nama}`}
+                        className="mt-1.5 h-5 w-5 shrink-0 cursor-pointer accent-[#111111]"
+                      />
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-lg font-bold text-[#111111]">{w.nama}</p>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase ${
+                              w.kind === "anak"
+                                ? "bg-sky-100 text-sky-800"
+                                : "bg-slate-200 text-slate-800"
+                            }`}
+                          >
+                            {w.kind === "anak" ? `Anak${w.age_years ? ` (${w.age_years} th)` : ""}` : "Dewasa"}
                           </span>
+                          {w.quota_number != null && (
+                            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">
+                              {w.kind === "anak"
+                                ? `Anak #${w.quota_number} / ${quota?.anak_limit ?? 500}`
+                                : `Dewasa #${w.quota_number} / ${quota?.dewasa_limit ?? 500}`}
+                            </span>
+                          )}
+                          {w.qr_expired && (
+                            <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-800">
+                              QR EXPIRED
+                            </span>
+                          )}
+                          {w.is_banned && (
+                            <span className="rounded bg-[#FF4D4D] px-2 py-0.5 text-xs font-bold text-white">
+                              DI-BAN
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-mono text-base text-[#475569]">
+                          {w.nik || (w.kind === "anak" ? "Tanpa NIK (Anak)" : "-")}
+                        </p>
+                        {w.reg_latitude != null && w.reg_longitude != null && (
+                          <p className="mt-0.5 text-xs font-semibold text-slate-700">
+                            Lokasi:{" "}
+                            <a
+                              href={`https://www.google.com/maps?q=${w.reg_latitude},${w.reg_longitude}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-700 underline hover:text-blue-900"
+                            >
+                              {w.reg_location_label ||
+                                `${w.reg_latitude.toFixed(5)}, ${w.reg_longitude.toFixed(5)}`}
+                            </a>
+                          </p>
                         )}
-                        {w.is_banned && (
-                          <span className="rounded bg-[#FF4D4D] px-2 py-0.5 text-xs font-bold text-white">
-                            DI-BAN
-                          </span>
+                        {w.qr_expires_at && (
+                          <p className="text-xs font-medium text-slate-600">
+                            QR s.d. {formatTanggalIndo(w.qr_expires_at)} WIB
+                          </p>
+                        )}
+                        {w.is_banned && w.ban_reason && (
+                          <p className="text-sm text-[#991B1B]">Alasan: {w.ban_reason}</p>
                         )}
                       </div>
-                      <p className="font-mono text-base text-[#475569]">
-                        {w.nik || (w.kind === "anak" ? "Tanpa NIK (Anak)" : "-")}
-                      </p>
-                      {w.is_banned && w.ban_reason && (
-                        <p className="text-sm text-[#991B1B]">Alasan: {w.ban_reason}</p>
-                      )}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -1287,7 +1403,12 @@ export default function AdminDashboardPage() {
                         {filtered.map((p) => (
                           <tr key={p.kunjungan_id} className="hover:bg-[#FFF6E0]">
                             <td className="px-3 py-3 font-mono font-bold text-[#111111]">
-                              {p.nomor_undian}
+                              <span>{p.nomor_undian}</span>
+                              {p.is_duplicate && (
+                                <span className="ml-2 inline-flex rounded bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase text-amber-800 ring-1 ring-amber-300">
+                                  Duplikat
+                                </span>
+                              )}
                             </td>
                             <td className="px-3 py-3 font-medium text-[#111111]">{p.nama}</td>
                             <td className="px-3 py-3 font-mono text-sm text-[#475569]">{p.nik}</td>
@@ -1605,6 +1726,46 @@ export default function AdminDashboardPage() {
       )}
 
       {/* Modal Detail Biodata Warga */}
+      {showBulkDeleteModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/60 p-4"
+          onClick={() => !bulkDeleteBusy && setShowBulkDeleteModal(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-4 rounded-[12px] border-[3px] border-[#111111] bg-white p-6 shadow-[4px_4px_0_#111111]"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi hapus massal warga"
+          >
+            <h2 className="text-xl font-bold text-[#111111]">Hapus Data Warga Terpilih?</h2>
+            <p className="text-sm text-[#475569]">
+              Anda akan menghapus permanen{" "}
+              <strong className="text-[#111111]">{selectedWargaIds.length} warga</strong> beserta
+              riwayat kunjungannya. Tindakan ini tercatat di Audit Log dan tidak dapat dibatalkan.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkDeleteBusy}
+                onClick={() => setShowBulkDeleteModal(false)}
+                className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-white px-4 text-sm font-bold text-[#111111]"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleteBusy}
+                onClick={() => void handleConfirmBulkDelete()}
+                className="min-h-[44px] rounded-[10px] border-[2px] border-[#111111] bg-[#FF4D4D] px-4 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {bulkDeleteBusy ? "Menghapus..." : `Hapus ${selectedWargaIds.length} Warga`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {wargaDetailModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/60 p-4"
@@ -1788,6 +1949,16 @@ export default function AdminDashboardPage() {
                       label: "Tanggal Daftar",
                       value: formatTanggalIndo(wargaDetailModal.created_at),
                     },
+                    ...(wargaDetailModal.qr_expires_at
+                      ? [
+                          {
+                            label: "Masa Berlaku QR",
+                            value: `${formatTanggalIndo(wargaDetailModal.qr_expires_at)} WIB${
+                              wargaDetailModal.qr_expired ? " (Kedaluwarsa)" : ""
+                            }`,
+                          },
+                        ]
+                      : []),
                   ].map((item) => (
                     <div
                       key={item.label}
@@ -1868,6 +2039,16 @@ export default function AdminDashboardPage() {
                       label: "Tanggal Daftar",
                       value: formatTanggalIndo(wargaDetailModal.created_at),
                     },
+                    ...(wargaDetailModal.qr_expires_at
+                      ? [
+                          {
+                            label: "Masa Berlaku QR",
+                            value: `${formatTanggalIndo(wargaDetailModal.qr_expires_at)} WIB${
+                              wargaDetailModal.qr_expired ? " (Kedaluwarsa)" : ""
+                            }`,
+                          },
+                        ]
+                      : []),
                   ].map((item) => (
                     <div
                       key={item.label}
@@ -1906,6 +2087,35 @@ export default function AdminDashboardPage() {
                       ? `Ya${wargaDetailModal.golden_ticket_by ? ` — oleh ${wargaDetailModal.golden_ticket_by}` : ""}${wargaDetailModal.golden_ticket_at ? ` (${formatTanggalIndo(wargaDetailModal.golden_ticket_at)})` : ""}`
                       : "Belum mendapat Golden Ticket"}
                   </p>
+                </div>
+                <div className="rounded-[10px] border-[2px] border-[#111111] bg-white px-3 py-2 sm:col-span-2">
+                  <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                    Lokasi Pendaftaran (GPS)
+                  </p>
+                  {wargaDetailModal.reg_latitude != null &&
+                  wargaDetailModal.reg_longitude != null ? (
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-sm font-semibold text-[#111111]">
+                        {wargaDetailModal.reg_location_label ||
+                          `${wargaDetailModal.reg_latitude.toFixed(5)}, ${wargaDetailModal.reg_longitude.toFixed(5)}`}
+                        {wargaDetailModal.reg_accuracy != null
+                          ? ` (±${Math.round(wargaDetailModal.reg_accuracy)}m)`
+                          : ""}
+                      </span>
+                      <a
+                        href={`https://www.google.com/maps?q=${wargaDetailModal.reg_latitude},${wargaDetailModal.reg_longitude}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[36px] items-center rounded-lg border-2 border-[#111111] bg-[#4D7CFF] px-3 text-xs font-bold text-white hover:opacity-90"
+                      >
+                        Buka Google Maps
+                      </a>
+                    </div>
+                  ) : (
+                    <p className="mt-0.5 text-sm font-medium text-[#64748B]">
+                      Lokasi tidak tercatat
+                    </p>
+                  )}
                 </div>
               </div>
 

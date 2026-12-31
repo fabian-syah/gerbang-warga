@@ -14,7 +14,10 @@ use sqlx::Row;
 use tracing::error;
 use uuid::Uuid;
 
-use crate::{api_error, api_error_coded, emit_event, lookup_warga_inner, require_admin, require_booth, require_petugas, to_hex, write_audit_log, AppState, ErrorBody};
+use crate::{
+    api_error, api_error_coded, emit_event, is_qr_expired, lookup_warga_inner, qr_expired_error,
+    require_admin, require_booth, require_petugas, to_hex, write_audit_log, AppState, ErrorBody,
+};
 
 pub(crate) fn mask_name(name: &str) -> String {
     name.split_whitespace()
@@ -49,7 +52,7 @@ pub(crate) async fn public_qr_by_nik(
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
 
     let row = sqlx::query(
-        "SELECT qr_token, nama_enc FROM residents \
+        "SELECT qr_token, qr_issued_at, qr_expires_at, nama_enc FROM residents \
          WHERE kind = 'dewasa' AND nik_hash = $1 AND qr_token IS NOT NULL \
          ORDER BY created_at DESC LIMIT 1",
     )
@@ -63,6 +66,9 @@ pub(crate) async fn public_qr_by_nik(
 
     let row = row.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "NIK belum terdaftar"))?;
     let qr_token: String = row.get("qr_token");
+    let qr_issued_at: Option<DateTime<Utc>> = row.get("qr_issued_at");
+    let qr_expires_at: Option<DateTime<Utc>> = row.get("qr_expires_at");
+    let qr_expired = is_qr_expired(qr_expires_at);
     let nama_enc: Vec<u8> = row.get("nama_enc");
     let nama = decrypt_aes_gcm(&nama_enc, &state.enc_key)
         .ok()
@@ -71,6 +77,9 @@ pub(crate) async fn public_qr_by_nik(
 
     Ok(Json(serde_json::json!({
         "qr_token": qr_token,
+        "qr_issued_at": qr_issued_at,
+        "qr_expires_at": qr_expires_at,
+        "is_expired": qr_expired,
         "nama_masked": mask_name(&nama),
     })))
 }
@@ -423,6 +432,13 @@ fn map_admin_warga_row(
     let quota_number: Option<i32> = r.get("quota_number");
     let age_years: Option<i16> = r.get("age_years");
     let qr_token: Option<String> = r.get("qr_token");
+    let qr_issued_at: Option<DateTime<Utc>> = r.get("qr_issued_at");
+    let qr_expires_at: Option<DateTime<Utc>> = r.get("qr_expires_at");
+    let qr_expired = is_qr_expired(qr_expires_at);
+    let reg_latitude: Option<f64> = r.get("reg_latitude");
+    let reg_longitude: Option<f64> = r.get("reg_longitude");
+    let reg_accuracy: Option<f64> = r.get("reg_accuracy");
+    let reg_location_label: Option<String> = r.get("reg_location_label");
     let is_banned: bool = r.get("is_banned");
     let ban_reason: Option<String> = r.get("ban_reason");
     let banned_at: Option<DateTime<Utc>> = r.get("banned_at");
@@ -438,6 +454,13 @@ fn map_admin_warga_row(
         "age_years": age_years,
         "guardian_name": guardian_name,
         "qr_token": qr_token,
+        "qr_issued_at": qr_issued_at,
+        "qr_expires_at": qr_expires_at,
+        "qr_expired": qr_expired,
+        "reg_latitude": reg_latitude,
+        "reg_longitude": reg_longitude,
+        "reg_accuracy": reg_accuracy,
+        "reg_location_label": reg_location_label,
         "nik": nik,
         "nama": nama,
         "biodata": extra,
@@ -494,7 +517,7 @@ pub(crate) async fn admin_list_warga(
         })?;
 
         let rows = sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, qr_issued_at, qr_expires_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label, nik_enc, nama_enc, payload_enc, \
                     is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents \
              WHERE ($1::text IS NULL OR kind = $1) \
@@ -542,7 +565,7 @@ pub(crate) async fn admin_list_warga(
         let nik_hash = hash_nik(q_raw, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses NIK"))?;
         let rows = sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, qr_issued_at, qr_expires_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label, nik_enc, nama_enc, payload_enc, \
                     is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents \
              WHERE nik_hash = $1 \
@@ -591,7 +614,7 @@ pub(crate) async fn admin_list_warga(
         // Path C: Partial name/NIK search (single SQL query with WHERE filters, decrypt only nama/nik before slicing)
         let q_lower = q_trimmed.unwrap_or("").to_lowercase();
         let rows = sqlx::query(
-            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, nik_enc, nama_enc, payload_enc, \
+            "SELECT id, kind, quota_number, age_years, guardian_name_enc, qr_token, qr_issued_at, qr_expires_at, reg_latitude, reg_longitude, reg_accuracy, reg_location_label, nik_enc, nama_enc, payload_enc, \
                     is_banned, ban_reason, banned_at, golden_ticket, golden_ticket_at, golden_ticket_by, created_at \
              FROM residents \
              WHERE ($1::text IS NULL OR kind = $1) \
@@ -827,6 +850,58 @@ pub(crate) async fn admin_delete_warga(
     emit_event(&state, "warga_deleted");
     emit_event(&state, "quota_updated");
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BulkDeleteWargaReq {
+    ids: Vec<Uuid>,
+}
+
+pub(crate) async fn admin_bulk_delete_warga(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BulkDeleteWargaReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, session) = require_admin(&state, &headers).await?;
+    if body.ids.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Pilih minimal 1 warga untuk dihapus.",
+        ));
+    }
+
+    let mut tx = state.db.begin().await.map_err(|e| {
+        error!("bulk delete begin tx error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memulai transaksi hapus massal")
+    })?;
+
+    let res = sqlx::query("DELETE FROM residents WHERE id = ANY($1)")
+        .bind(&body.ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            error!("admin bulk delete warga error: {}", e);
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menghapus data warga terpilih")
+        })?;
+
+    tx.commit().await.map_err(|e| {
+        error!("bulk delete commit tx error: {}", e);
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyelesaikan hapus massal")
+    })?;
+
+    let deleted = res.rows_affected();
+    write_audit_log(
+        &state.db,
+        &session,
+        "BULK_DELETE_WARGA",
+        "warga",
+        &format!("batch:{}", deleted),
+        Some(format!("Hapus massal {deleted} data warga")),
+    )
+    .await;
+    emit_event(&state, "warga_deleted");
+    emit_event(&state, "quota_updated");
+    Ok(Json(serde_json::json!({ "ok": true, "deleted": deleted })))
 }
 
 // --- Bans ---
@@ -1319,6 +1394,12 @@ pub(crate) async fn admin_undian_list(
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memuat data undian")
     })?;
 
+    let mut nomor_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for r in &rows {
+        let num: String = r.get("nomor_undian");
+        *nomor_counts.entry(num).or_insert(0) += 1;
+    }
+
     let mut peserta = Vec::new();
     let mut pemenang = Vec::new();
     let mut total_peserta: i64 = 0;
@@ -1355,12 +1436,14 @@ pub(crate) async fn admin_undian_list(
             sisa_peserta += 1;
         }
 
+        let is_duplicate = nomor_counts.get(&nomor_undian).copied().unwrap_or(0) > 1;
         peserta.push(serde_json::json!({
             "kunjungan_id": kunjungan_id,
             "warga_id": warga_id,
             "nama": nama,
             "nik": nik,
             "nomor_undian": nomor_undian,
+            "is_duplicate": is_duplicate,
             "waktu_masuk": waktu_masuk,
             "is_banned": is_banned,
             "sudah_menang": is_winner,
@@ -1613,7 +1696,7 @@ pub(crate) async fn booth_lookup_warga(
     let is_nik = key.len() == 16 && key.bytes().all(|b| b.is_ascii_digit());
     let row = if let Ok(uuid_val) = Uuid::parse_str(key) {
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+            "SELECT id, kind, qr_expires_at, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
                     golden_ticket, golden_ticket_at, golden_ticket_by, \
                     golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name, \
                     created_at \
@@ -1627,7 +1710,7 @@ pub(crate) async fn booth_lookup_warga(
         let nik_hash = hash_nik(key, &state.pepper)
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal memproses pencarian"))?;
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+            "SELECT id, kind, qr_expires_at, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
                     golden_ticket, golden_ticket_at, golden_ticket_by, \
                     golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name, \
                     created_at \
@@ -1638,7 +1721,7 @@ pub(crate) async fn booth_lookup_warga(
         .await
     } else {
         sqlx::query(
-            "SELECT id, kind, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
+            "SELECT id, kind, qr_expires_at, age_years, guardian_name_enc, nama_enc, payload_enc, face_enc, face_thumb_enc, \
                     golden_ticket, golden_ticket_at, golden_ticket_by, \
                     golden_ticket_by_id, golden_ticket_by_name, golden_ticket_by_role, golden_ticket_booth_name, \
                     created_at \
@@ -1657,6 +1740,10 @@ pub(crate) async fn booth_lookup_warga(
 
     let warga_id: Uuid = row.get("id");
     let kind: String = row.get("kind");
+    let qr_expires_at: Option<DateTime<Utc>> = row.get("qr_expires_at");
+    if is_qr_expired(qr_expires_at) {
+        return Err(qr_expired_error());
+    }
     let age_years: Option<i16> = row.get("age_years");
     let guardian_name_enc: Option<Vec<u8>> = row.get("guardian_name_enc");
     let nama_enc: Vec<u8> = row.get("nama_enc");
