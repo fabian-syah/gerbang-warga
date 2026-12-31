@@ -345,7 +345,7 @@ export function KtpRegistrationFlow({
     if (mode === "warga") {
       const check = calculateAgeWib(form.tanggal_lahir ?? "");
       if (check.status === "empty") {
-        setErrorMsg("Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–50 tahun.");
+        setErrorMsg("Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–60 tahun.");
         return;
       }
       if (check.status === "invalid") {
@@ -472,7 +472,7 @@ export function KtpRegistrationFlow({
                 Gerbang Warga
               </span>
               <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-xs font-semibold text-emerald-800">
-                Khusus Usia 17–50 Tahun
+                Khusus Usia 17–60 Tahun
               </span>
               {quota && (
                 <span
@@ -524,7 +524,7 @@ export function KtpRegistrationFlow({
           >
             {[
               { num: 1, label: "Foto e-KTP", desc: "Kamera / Galeri", active: stepIndex === 1 || stepIndex === 2, done: stepIndex > 2 },
-              { num: 2, label: "Cek Data & Usia", desc: "Usia 17–50 th", active: stepIndex === 3, done: stepIndex > 3 },
+              { num: 2, label: "Cek Data & Usia", desc: "Usia 17–60 th", active: stepIndex === 3, done: stepIndex > 3 },
               { num: 3, label: "Selfie Live", desc: "Terbitkan QR", active: stepIndex === 4, done: false },
             ].map((item) => (
               <div
@@ -782,7 +782,7 @@ export function KtpRegistrationFlow({
                 className="mt-1 h-5 w-5 shrink-0 accent-emerald-600"
               />
               <span>
-                Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga (khusus usia 17–50 tahun).
+                Saya menyetujui penggunaan data KTP dan foto wajah ini untuk keperluan pendaftaran warga (khusus usia 17–60 tahun).
               </span>
             </label>
 

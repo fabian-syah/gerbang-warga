@@ -804,7 +804,7 @@ fn validate_adult_age_wib(extra: &serde_json::Value) -> Result<i32, (StatusCode,
     if raw_dob.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
-            "Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–50 tahun.",
+            "Tanggal lahir wajib diisi (format DD-MM-YYYY) untuk verifikasi usia 17–60 tahun.",
         ));
     }
 
@@ -828,11 +828,11 @@ fn validate_adult_age_wib(extra: &serde_json::Value) -> Result<i32, (StatusCode,
         ));
     }
 
-    if !(17..=50).contains(&age) {
+    if !(17..=60).contains(&age) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             format!(
-                "Pendaftaran khusus untuk usia 17 sampai 50 tahun. Usia terdeteksi: {age} tahun."
+                "Pendaftaran khusus untuk usia 17 sampai 60 tahun. Usia terdeteksi: {age} tahun."
             ),
         ));
     }
@@ -858,7 +858,7 @@ async fn insert_resident_inner(
     }
     validate_nik(nik).map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))?;
 
-    // Enforce adult age 17–50 years (WIB / UTC+7) on public registration endpoint
+    // Enforce adult age 17–60 years (WIB / UTC+7) on public registration endpoint
     if registered_by.is_none() {
         let _age = validate_adult_age_wib(&body.extra)?;
     }

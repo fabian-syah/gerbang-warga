@@ -1,5 +1,5 @@
 export const ADULT_MIN_AGE = 17;
-export const ADULT_MAX_AGE = 50;
+export const ADULT_MAX_AGE = 60;
 
 export type AgeCheckResult =
   | {
