@@ -686,6 +686,38 @@ export async function adminBulkDeleteWarga(
   }
 }
 
+export async function adminGetLocationAnalytics(): Promise<
+  import("@/types/ocr").LocationAnalyticsResponse
+> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/analytics/locations`, {
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as import("@/types/ocr").LocationAnalyticsResponse;
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
+export async function adminCacheLocationLabels(
+  updates: { ids: string[]; label: string }[]
+): Promise<{ ok: boolean; updated: number }> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/analytics/locations/cache`, {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ updates }),
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as { ok: boolean; updated: number };
+  } catch (err) {
+    handleNetworkError(err);
+  }
+}
+
 export async function adminBanWarga(
   _token: string,
   id: string,

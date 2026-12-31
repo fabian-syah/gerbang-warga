@@ -2180,6 +2180,204 @@ pub(crate) async fn admin_golden_overview(
     })))
 }
 
+fn is_raw_coord_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let parts: Vec<&str> = trimmed.split(',').collect();
+    if parts.len() != 2 {
+        return false;
+    }
+    parts[0].trim().parse::<f64>().is_ok() && parts[1].trim().parse::<f64>().is_ok()
+}
+
+pub(crate) async fn admin_location_analytics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "SELECT id, kind, reg_latitude, reg_longitude, reg_location_label FROM residents",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        error!("location analytics query error: {}", e);
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal memuat analisa lokasi warga",
+        )
+    })?;
+
+    use std::collections::HashMap;
+    let mut dewasa_areas: HashMap<String, usize> = HashMap::new();
+    let mut anak_areas: HashMap<String, usize> = HashMap::new();
+    let mut dewasa_with_geo: usize = 0;
+    let mut dewasa_without_geo: usize = 0;
+    let mut anak_with_geo: usize = 0;
+    let mut anak_without_geo: usize = 0;
+
+    // Group uncached coordinates by rounded ~1.1km grid cell so browser reverse-geocoding is fast & gentle
+    let mut uncached_map: HashMap<String, (f64, f64, Vec<Uuid>)> = HashMap::new();
+
+    for r in rows {
+        let id: Uuid = r.get("id");
+        let kind: String = r.get("kind");
+        let lat: Option<f64> = r.get("reg_latitude");
+        let lng: Option<f64> = r.get("reg_longitude");
+        let label_opt: Option<String> = r.get("reg_location_label");
+        let is_anak = kind == "anak";
+
+        if let (Some(la), Some(lo)) = (lat, lng) {
+            if is_anak {
+                anak_with_geo += 1;
+            } else {
+                dewasa_with_geo += 1;
+            }
+            let raw_label = label_opt.unwrap_or_default();
+            let area_label = if is_raw_coord_label(&raw_label) {
+                let g_lat = (la * 100.0).round() / 100.0;
+                let g_lng = (lo * 100.0).round() / 100.0;
+                let key = format!("{g_lat:.2},{g_lng:.2}");
+                uncached_map
+                    .entry(key.clone())
+                    .or_insert_with(|| (la, lo, Vec::new()))
+                    .2
+                    .push(id);
+                if raw_label.trim().is_empty() {
+                    format!("{g_lat:.2}, {g_lng:.2}")
+                } else {
+                    raw_label.trim().to_string()
+                }
+            } else {
+                raw_label.trim().to_string()
+            };
+
+            if is_anak {
+                *anak_areas.entry(area_label).or_insert(0) += 1;
+            } else {
+                *dewasa_areas.entry(area_label).or_insert(0) += 1;
+            }
+        } else if is_anak {
+            anak_without_geo += 1;
+        } else {
+            dewasa_without_geo += 1;
+        }
+    }
+
+    let build_areas = |map: HashMap<String, usize>, total_geo: usize| -> Vec<serde_json::Value> {
+        let mut list: Vec<(String, usize)> = map.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list.into_iter()
+            .map(|(area, count)| {
+                let percent = if total_geo == 0 {
+                    0.0
+                } else {
+                    ((count as f64 / total_geo as f64) * 1000.0).round() / 10.0
+                };
+                serde_json::json!({
+                    "area": area,
+                    "count": count,
+                    "percent": percent,
+                })
+            })
+            .collect()
+    };
+
+    let mut uncached_clusters: Vec<serde_json::Value> = uncached_map
+        .into_iter()
+        .map(|(grid_key, (lat, lng, ids))| {
+            serde_json::json!({
+                "grid_key": grid_key,
+                "lat": lat,
+                "lng": lng,
+                "count": ids.len(),
+                "ids": ids,
+            })
+        })
+        .collect();
+    uncached_clusters.sort_by(|a, b| {
+        b["count"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["count"].as_u64().unwrap_or(0))
+    });
+
+    Ok(Json(serde_json::json!({
+        "generated_at": Utc::now(),
+        "summary": {
+            "total_warga": dewasa_with_geo + dewasa_without_geo + anak_with_geo + anak_without_geo,
+            "total_dewasa": dewasa_with_geo + dewasa_without_geo,
+            "total_anak": anak_with_geo + anak_without_geo,
+            "total_with_geo": dewasa_with_geo + anak_with_geo,
+            "total_without_geo": dewasa_without_geo + anak_without_geo,
+            "uncached_clusters_count": uncached_clusters.len(),
+        },
+        "dewasa": {
+            "total": dewasa_with_geo + dewasa_without_geo,
+            "total_with_geo": dewasa_with_geo,
+            "total_without_geo": dewasa_without_geo,
+            "areas": build_areas(dewasa_areas, dewasa_with_geo),
+        },
+        "anak": {
+            "total": anak_with_geo + anak_without_geo,
+            "total_with_geo": anak_with_geo,
+            "total_without_geo": anak_without_geo,
+            "areas": build_areas(anak_areas, anak_with_geo),
+        },
+        "uncached_clusters": uncached_clusters,
+    })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LocationLabelUpdateItem {
+    ids: Vec<Uuid>,
+    label: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CacheLocationLabelsReq {
+    updates: Vec<LocationLabelUpdateItem>,
+}
+
+pub(crate) async fn admin_cache_location_labels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CacheLocationLabelsReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let (_, _) = require_admin(&state, &headers).await?;
+    let mut updated_rows: u64 = 0;
+
+    for item in body.updates {
+        let label = item.label.trim();
+        if label.is_empty() || item.ids.is_empty() {
+            continue;
+        }
+        let res = sqlx::query(
+            "UPDATE residents SET reg_location_label = $1 WHERE id = ANY($2)",
+        )
+        .bind(label)
+        .bind(&item.ids)
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            error!("cache location label error: {}", e);
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Gagal menyimpan cache nama wilayah",
+            )
+        })?;
+        updated_rows += res.rows_affected();
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "updated": updated_rows,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

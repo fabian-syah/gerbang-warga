@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   adminBanWarga,
   adminBulkDeleteWarga,
+  adminCacheLocationLabels,
   adminCreatePetugas,
   adminDeleteLog,
   adminDeletePetugas,
@@ -13,6 +14,7 @@ import {
   adminDeleteWarga,
   adminDrawUndian,
   adminGetGolden,
+  adminGetLocationAnalytics,
   adminGetUndian,
   adminGetWargaDetail,
   adminListAuditLogs,
@@ -44,11 +46,21 @@ import type {
   AdminUndianResponse,
   AdminWargaItem,
   AuditLogItem,
+  LocationAnalyticsResponse,
   PetugasSession,
   UndianPemenangItem,
 } from "@/types/ocr";
 
-type Tab = "ringkasan" | "warga" | "petugas" | "bans" | "logs" | "undian" | "golden" | "audit";
+type Tab =
+  | "ringkasan"
+  | "warga"
+  | "petugas"
+  | "bans"
+  | "logs"
+  | "undian"
+  | "golden"
+  | "lokasi"
+  | "audit";
 
 function formatTanggalIndo(iso: string | null): string {
   if (!iso) return "-";
@@ -89,6 +101,9 @@ export default function AdminDashboardPage() {
   const [banItems, setBanItems] = useState<AdminBanItem[]>([]);
   const [logItems, setLogItems] = useState<AdminLogItem[]>([]);
   const [auditItems, setAuditItems] = useState<AuditLogItem[]>([]);
+  const [locationData, setLocationData] = useState<LocationAnalyticsResponse | null>(null);
+  const [resolvingLocations, setResolvingLocations] = useState(false);
+  const [resolveProgress, setResolveProgress] = useState<string>("");
   const [logStatus, setLogStatus] = useState("");
   const [logDate, setLogDate] = useState("");
 
@@ -270,6 +285,8 @@ export default function AdminDashboardPage() {
           setUndianData(await adminGetUndian(authToken));
         } else if (activeTab === "golden") {
           setGoldenData(await adminGetGolden(authToken));
+        } else if (activeTab === "lokasi") {
+          setLocationData(await adminGetLocationAnalytics());
         } else if (activeTab === "audit") {
           setAuditItems(await adminListAuditLogs(authToken));
         }
@@ -489,8 +506,79 @@ export default function AdminDashboardPage() {
     ["logs", "Log Kunjungan"],
     ["undian", "Undian"],
     ["golden", "Golden Ticket"],
+    ["lokasi", "Analisa Lokasi"],
     ["audit", "Audit Log"],
   ];
+
+  async function handleResolveLocations() {
+    if (!locationData || resolvingLocations) return;
+    const clusters = locationData.uncached_clusters.slice(0, 20);
+    if (clusters.length === 0) {
+      setLocationData(await adminGetLocationAnalytics());
+      return;
+    }
+    setResolvingLocations(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const updates: { ids: string[]; label: string }[] = [];
+    try {
+      for (let i = 0; i < clusters.length; i++) {
+        const c = clusters[i];
+        setResolveProgress(`Memetakan wilayah ${i + 1}/${clusters.length}...`);
+        try {
+          const resp = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+              String(c.lat)
+            )}&lon=${encodeURIComponent(String(c.lng))}&zoom=14&accept-language=id`,
+            { headers: { Accept: "application/json" } }
+          );
+          if (resp.ok) {
+            const json = (await resp.json()) as {
+              address?: {
+                village?: string;
+                suburb?: string;
+                neighbourhood?: string;
+                hamlet?: string;
+                city_district?: string;
+                municipality?: string;
+                county?: string;
+                town?: string;
+                city?: string;
+              };
+            };
+            const a = json.address ?? {};
+            const kel = a.village || a.suburb || a.neighbourhood || a.hamlet || "";
+            const kec = a.city_district || a.municipality || a.county || a.town || "";
+            const label =
+              kel && kec
+                ? `Kel. ${kel}, Kec. ${kec}`
+                : kel
+                  ? `Kel. ${kel}`
+                  : kec
+                    ? `Kec. ${kec}`
+                    : a.city || "";
+            if (label) {
+              updates.push({ ids: c.ids, label });
+            }
+          }
+        } catch {
+          // ignore individual geocode failure
+        }
+        // Be gentle with Nominatim rate limit
+        await new Promise((r) => setTimeout(r, 900));
+      }
+      if (updates.length > 0) {
+        const saved = await adminCacheLocationLabels(updates);
+        setSuccessMsg(`${saved.updated} warga berhasil dipetakan ke nama kelurahan/kecamatan.`);
+      }
+      setLocationData(await adminGetLocationAnalytics());
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memetakan wilayah.");
+    } finally {
+      setResolvingLocations(false);
+      setResolveProgress("");
+    }
+  }
 
   const selectTab = (key: Tab) => {
     setErrorMsg(null);
@@ -559,7 +647,7 @@ export default function AdminDashboardPage() {
 
       <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 lg:flex-row lg:items-start">
         {/* Desktop Floating Sidebar */}
-        <aside className="hidden w-72 shrink-0 flex-col gap-4 rounded-3xl border border-white/80 bg-white/80 p-5 shadow-md backdrop-blur-xl lg:sticky lg:top-6 lg:flex">
+        <aside className="hidden w-72 shrink-0 flex-col gap-4 rounded-3xl border border-white/80 bg-white/80 p-5 shadow-md backdrop-blur-xl print:hidden lg:sticky lg:top-6 lg:flex">
           <div>
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-700">
@@ -1524,6 +1612,171 @@ export default function AdminDashboardPage() {
           </section>
         )}
         {/* TAB 6: AUDIT LOG (APPEND-ONLY) */}
+        {tab === "lokasi" && (
+          <section className="space-y-6 rounded-3xl border border-white/80 bg-white/90 p-5 shadow-sm sm:p-6">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-slate-900">
+                  Laporan Analisa Lokasi Warga
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  Sebaran kelurahan/kecamatan dari koordinat GPS pendaftaran, dipisahkan antara{" "}
+                  <strong>Dewasa</strong> dan <strong>Anak</strong> (urut paling ramai → paling sedikit).
+                </p>
+                {locationData && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    Diperbarui: {formatTanggalIndo(locationData.generated_at)} WIB
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2 print:hidden">
+                <button
+                  type="button"
+                  disabled={resolvingLocations}
+                  onClick={() => void handleResolveLocations()}
+                  className="min-h-[44px] rounded-2xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {resolvingLocations
+                    ? resolveProgress || "Memetakan..."
+                    : locationData && locationData.summary.uncached_clusters_count > 0
+                      ? `Petakan Wilayah (${locationData.summary.uncached_clusters_count})`
+                      : "Muat Ulang Analisa"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="min-h-[44px] rounded-2xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800"
+                >
+                  Export / Cetak PDF
+                </button>
+              </div>
+            </div>
+
+            {!locationData ? (
+              <p className="py-8 text-center text-sm text-slate-600">Memuat analisa lokasi...</p>
+            ) : (
+              <div className="space-y-6">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <p className="text-xs font-semibold uppercase text-slate-500">Total Warga</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-slate-900">
+                      {locationData.summary.total_warga}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+                    <p className="text-xs font-semibold uppercase text-emerald-700">Dewasa (GPS)</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-emerald-900">
+                      {locationData.dewasa.total_with_geo} / {locationData.dewasa.total}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
+                    <p className="text-xs font-semibold uppercase text-sky-700">Anak (GPS)</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-sky-900">
+                      {locationData.anak.total_with_geo} / {locationData.anak.total}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                    <p className="text-xs font-semibold uppercase text-amber-700">
+                      Belum Terpetakan
+                    </p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-amber-900">
+                      {locationData.summary.uncached_clusters_count}
+                    </p>
+                  </div>
+                </div>
+
+                {(locationData.dewasa.areas.length > 0 || locationData.anak.areas.length > 0) && (
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-sm text-slate-800">
+                    <p className="font-bold text-slate-900">Ringkasan Insight Otomatis:</p>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-5">
+                      {locationData.dewasa.areas[0] && (
+                        <li>
+                          <strong>Warga Dewasa terbanyak:</strong>{" "}
+                          {locationData.dewasa.areas[0].area} ({locationData.dewasa.areas[0].count}{" "}
+                          orang · {locationData.dewasa.areas[0].percent}%).
+                        </li>
+                      )}
+                      {locationData.anak.areas[0] && (
+                        <li>
+                          <strong>Warga Anak terbanyak:</strong> {locationData.anak.areas[0].area} (
+                          {locationData.anak.areas[0].count} anak ·{" "}
+                          {locationData.anak.areas[0].percent}%).
+                        </li>
+                      )}
+                      {locationData.summary.uncached_clusters_count > 0 && (
+                        <li className="text-amber-800">
+                          Klik <strong>Petakan Wilayah</strong> untuk mengubah titik koordinat menjadi
+                          nama kelurahan/kecamatan resmi dari OpenStreetMap.
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                  {[
+                    {
+                      title: "Warga Dewasa (KTP)",
+                      badgeClass: "bg-emerald-100 text-emerald-800",
+                      barClass: "bg-emerald-500",
+                      group: locationData.dewasa,
+                    },
+                    {
+                      title: "Warga Anak",
+                      badgeClass: "bg-sky-100 text-sky-800",
+                      barClass: "bg-sky-500",
+                      group: locationData.anak,
+                    },
+                  ].map((section) => (
+                    <div
+                      key={section.title}
+                      className="rounded-2xl border border-slate-200 bg-white p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-3">
+                        <h3 className="font-display text-lg font-bold text-slate-900">
+                          {section.title}
+                        </h3>
+                        <span
+                          className={`rounded-full px-3 py-0.5 text-xs font-bold ${section.badgeClass}`}
+                        >
+                          {section.group.total_with_geo} berlokasi GPS
+                        </span>
+                      </div>
+
+                      {section.group.areas.length === 0 ? (
+                        <p className="py-6 text-center text-sm text-slate-500">
+                          Belum ada data lokasi untuk kategori ini.
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          {section.group.areas.map((row, idx) => (
+                            <div key={row.area} className="space-y-1">
+                              <div className="flex items-baseline justify-between gap-2 text-sm">
+                                <span className="font-semibold text-slate-900">
+                                  {idx + 1}. {row.area}
+                                </span>
+                                <span className="shrink-0 font-mono text-xs font-bold text-slate-700">
+                                  {row.count} ({row.percent}%)
+                                </span>
+                              </div>
+                              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                <div
+                                  className={`h-full rounded-full ${section.barClass}`}
+                                  style={{ width: `${Math.min(100, Math.max(2, row.percent))}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
         {tab === "audit" && (
           <section className="space-y-3 rounded-[12px] border-[3px] border-[#111111] shadow-[4px_4px_0_#111111] bg-white p-5 sm:p-6">
             <div>

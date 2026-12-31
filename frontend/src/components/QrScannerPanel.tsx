@@ -20,11 +20,16 @@ export function QrScannerPanel({
 }: QrScannerPanelProps) {
   const [scanning, setScanning] = useState(false);
   const [scanFlash, setScanFlash] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [deviceIds, setDeviceIds] = useState<string[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const trackRef = useRef<MediaStreamTrack | null>(null);
+  const torchIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const manualTorchOverrideRef = useRef<boolean | null>(null);
   const onScanRef = useRef(onScan);
   const lastScanRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -33,11 +38,41 @@ export function QrScannerPanel({
     onScanRef.current = onScan;
   }, [onScan]);
 
+  const setTrackTorch = useCallback(async (track: MediaStreamTrack | null, enabled: boolean) => {
+    if (!track) return false;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: enabled } as MediaTrackConstraintSet],
+      });
+      setTorchOn(enabled);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const stopScanner = useCallback(async () => {
     if (flashTimerRef.current) {
       clearTimeout(flashTimerRef.current);
       flashTimerRef.current = null;
     }
+    if (torchIntervalRef.current) {
+      clearInterval(torchIntervalRef.current);
+      torchIntervalRef.current = null;
+    }
+    if (trackRef.current) {
+      try {
+        await trackRef.current.applyConstraints({
+          advanced: [{ torch: false } as MediaTrackConstraintSet],
+        });
+      } catch {
+        // ignore torch cleanup errors
+      }
+      trackRef.current = null;
+    }
+    manualTorchOverrideRef.current = null;
+    setTorchSupported(false);
+    setTorchOn(false);
     setScanFlash(false);
     lastScanRef.current = { code: "", at: 0 };
     const instance = scannerRef.current;
@@ -146,6 +181,46 @@ export function QrScannerPanel({
           }
         );
         void refreshDevices();
+
+        // Detect torch/flash capability & auto-enable in low light (nighttime gate scan)
+        try {
+          const videoEl = document.querySelector(`#${READER_ID} video`) as HTMLVideoElement | null;
+          const stream = videoEl?.srcObject as MediaStream | null;
+          const track = stream?.getVideoTracks()?.[0] ?? null;
+          const caps = track?.getCapabilities?.() as
+            | (MediaTrackCapabilities & { torch?: boolean })
+            | undefined;
+          if (track && caps?.torch) {
+            trackRef.current = track;
+            setTorchSupported(true);
+            const sampleCanvas = document.createElement("canvas");
+            sampleCanvas.width = 32;
+            sampleCanvas.height = 24;
+            const sCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+
+            torchIntervalRef.current = setInterval(() => {
+              if (!videoEl || !sCtx || !videoEl.videoWidth) return;
+              if (manualTorchOverrideRef.current !== null) return;
+              try {
+                sCtx.drawImage(videoEl, 0, 0, 32, 24);
+                const data = sCtx.getImageData(0, 0, 32, 24).data;
+                let sum = 0;
+                const pixels = data.length / 4;
+                for (let i = 0; i < data.length; i += 4) {
+                  sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                }
+                const avgLuma = sum / pixels;
+                if (avgLuma < 65) {
+                  void setTrackTorch(track, true);
+                }
+              } catch {
+                // ignore canvas sampling errors
+              }
+            }, 1200);
+          }
+        } catch {
+          // ignore torch capability errors
+        }
       } catch {
         setScanning(false);
         setScanError(
@@ -153,8 +228,14 @@ export function QrScannerPanel({
         );
       }
     },
-    [stopScanner, refreshDevices, keepAlive, sameCodeCooldownMs]
+    [stopScanner, refreshDevices, setTrackTorch, keepAlive, sameCodeCooldownMs]
   );
+
+  async function handleToggleTorch() {
+    const next = !torchOn;
+    manualTorchOverrideRef.current = next;
+    await setTrackTorch(trackRef.current, next);
+  }
 
   async function handleSwitchCamera() {
     const nextFacing: "environment" | "user" = facing === "environment" ? "user" : "environment";
@@ -180,7 +261,7 @@ export function QrScannerPanel({
           scanFlash ? "border-emerald-400 ring-4 ring-emerald-400/40" : "border-slate-200"
         } ${scanning ? "min-h-[260px]" : "hidden"}`}
       >
-        <div id={READER_ID} className="w-full" />
+        <div id={READER_ID} className="w-full [&_video]:transform-none!" />
         {scanning && (
           <div
             aria-hidden="true"
@@ -224,6 +305,19 @@ export function QrScannerPanel({
             >
               Ganti Kamera ({facing === "environment" ? "Belakang" : "Depan"})
             </button>
+            {torchSupported && (
+              <button
+                type="button"
+                onClick={() => void handleToggleTorch()}
+                className={`min-h-[48px] rounded-2xl border px-4 py-2.5 text-sm font-semibold transition ${
+                  torchOn
+                    ? "border-amber-400 bg-amber-300 text-slate-950"
+                    : "border-slate-300 bg-white text-slate-900 hover:bg-slate-50"
+                }`}
+              >
+                {torchOn ? "Flash: Nyala" : "Flash: Mati"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void stopScanner()}

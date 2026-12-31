@@ -355,3 +355,39 @@ export interface AdminUndianResponse {
   peserta: UndianPesertaItem[];
   pemenang: UndianPemenangItem[];
 }
+
+export interface LocationAnalyticsArea {
+  area: string;
+  count: number;
+  percent: number;
+}
+
+export interface LocationAnalyticsGroup {
+  total: number;
+  total_with_geo: number;
+  total_without_geo: number;
+  areas: LocationAnalyticsArea[];
+}
+
+export interface LocationUncachedCluster {
+  grid_key: string;
+  lat: number;
+  lng: number;
+  count: number;
+  ids: string[];
+}
+
+export interface LocationAnalyticsResponse {
+  generated_at: string;
+  summary: {
+    total_warga: number;
+    total_dewasa: number;
+    total_anak: number;
+    total_with_geo: number;
+    total_without_geo: number;
+    uncached_clusters_count: number;
+  };
+  dewasa: LocationAnalyticsGroup;
+  anak: LocationAnalyticsGroup;
+  uncached_clusters: LocationUncachedCluster[];
+}

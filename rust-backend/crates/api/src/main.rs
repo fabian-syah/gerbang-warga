@@ -3411,6 +3411,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/admin/golden", get(admin::admin_golden_overview))
         .route("/api/v1/admin/warga/:id/golden", put(admin::admin_set_golden_ticket))
         .route("/api/v1/admin/stats", get(admin::admin_stats))
+        .route("/api/v1/admin/analytics/locations", get(admin::admin_location_analytics))
+        .route("/api/v1/admin/analytics/locations/cache", put(admin::admin_cache_location_labels))
         .route("/api/v1/admin/undian", get(admin::admin_undian_list))
         .route("/api/v1/admin/undian/draw", post(admin::admin_undian_draw))
         .route("/api/v1/admin/undian/winners/:id", delete(admin::admin_undian_delete_winner))

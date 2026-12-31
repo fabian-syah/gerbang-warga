@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Gerbang Warga — Daily Reset Script (run via crontab at 00:00 WIB / 17:00 UTC)
+# Gerbang Warga — Daily Reset Script (run via crontab at 05:00 WIB / 22:00 UTC)
 # Example crontab entry:
-#   0 17 * * * /opt/gerbang-warga/scripts/daily-reset.sh >> /var/log/gerbang-daily-reset.log 2>&1
+#   0 22 * * * /opt/gerbang-warga/scripts/daily-reset.sh >> /var/log/gerbang-daily-reset.log 2>&1
 
 BACKUP_DIR="${BACKUP_DIR:-/root/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-14}"

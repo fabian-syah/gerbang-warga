@@ -99,7 +99,7 @@ export function LiveFaceCamera({
   label = "Foto Wajah Langsung",
 }: LiveFaceCameraProps) {
   const [facing, setFacing] = useState<"user" | "environment">(defaultFacing);
-  const [flipHorizontal, setFlipHorizontal] = useState(defaultFacing === "user");
+  const [flipHorizontal, setFlipHorizontal] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
@@ -259,7 +259,7 @@ export function LiveFaceCamera({
     const next = facing === "user" ? "environment" : "user";
     const list = devices.length > 0 ? devices : await refreshDevices();
     setFacing(next);
-    setFlipHorizontal(next === "user");
+    setFlipHorizontal(false);
 
     if (list.length > 1) {
       const currentIdx = list.findIndex((d) => d.deviceId === activeDeviceId);
