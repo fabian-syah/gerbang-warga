@@ -2192,11 +2192,56 @@ fn is_raw_coord_label(label: &str) -> bool {
     parts[0].trim().parse::<f64>().is_ok() && parts[1].trim().parse::<f64>().is_ok()
 }
 
+const DEFAULT_EVENT_NAME: &str = "Lapangan Bola Kp Tengah";
+const DEFAULT_EVENT_LAT: f64 = -6.2887145;
+const DEFAULT_EVENT_LNG: f64 = 106.8555204;
+const DEFAULT_EVENT_ADDRESS: &str =
+    "Jl. Batu Alam Jaya No.35, RT.7/RW.3, Batu Ampar, Kec. Kramat Jati, Jakarta Timur 13520";
+
+fn haversine_meters(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> i64 {
+    let earth_radius_m = 6_371_000.0_f64;
+    let d_lat = (lat2 - lat1).to_radians();
+    let d_lng = (lng2 - lng1).to_radians();
+    let a = (d_lat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (d_lng / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
+    (earth_radius_m * c).round() as i64
+}
+
+fn format_distance_label(meters: i64) -> String {
+    if meters < 1000 {
+        format!("{meters} m")
+    } else {
+        format!("{:.1} km", (meters as f64) / 1000.0)
+    }
+}
+
 pub(crate) async fn admin_location_analytics(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let (_, _) = require_admin(&state, &headers).await?;
+
+    let venue_name = std::env::var("EVENT_LOCATION_NAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_EVENT_NAME.to_string());
+    let venue_lat = std::env::var("EVENT_LAT")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && (-90.0..=90.0).contains(v))
+        .unwrap_or(DEFAULT_EVENT_LAT);
+    let venue_lng = std::env::var("EVENT_LNG")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && (-180.0..=180.0).contains(v))
+        .unwrap_or(DEFAULT_EVENT_LNG);
+    let venue_address = std::env::var("EVENT_LOCATION_ADDRESS")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_EVENT_ADDRESS.to_string());
 
     let rows = sqlx::query(
         "SELECT id, kind, reg_latitude, reg_longitude, reg_location_label FROM residents",
@@ -2212,8 +2257,11 @@ pub(crate) async fn admin_location_analytics(
     })?;
 
     use std::collections::HashMap;
-    let mut dewasa_areas: HashMap<String, usize> = HashMap::new();
-    let mut anak_areas: HashMap<String, usize> = HashMap::new();
+    // (count, sum_lat, sum_lng, sum_dist_m)
+    let mut dewasa_areas: HashMap<String, (usize, f64, f64, i64)> = HashMap::new();
+    let mut anak_areas: HashMap<String, (usize, f64, f64, i64)> = HashMap::new();
+    let mut dewasa_dists: Vec<i64> = Vec::new();
+    let mut anak_dists: Vec<i64> = Vec::new();
     let mut dewasa_with_geo: usize = 0;
     let mut dewasa_without_geo: usize = 0;
     let mut anak_with_geo: usize = 0;
@@ -2231,10 +2279,13 @@ pub(crate) async fn admin_location_analytics(
         let is_anak = kind == "anak";
 
         if let (Some(la), Some(lo)) = (lat, lng) {
+            let dist_m = haversine_meters(la, lo, venue_lat, venue_lng);
             if is_anak {
                 anak_with_geo += 1;
+                anak_dists.push(dist_m);
             } else {
                 dewasa_with_geo += 1;
+                dewasa_dists.push(dist_m);
             }
             let raw_label = label_opt.unwrap_or_default();
             let area_label = if is_raw_coord_label(&raw_label) {
@@ -2255,11 +2306,16 @@ pub(crate) async fn admin_location_analytics(
                 raw_label.trim().to_string()
             };
 
-            if is_anak {
-                *anak_areas.entry(area_label).or_insert(0) += 1;
+            let target = if is_anak {
+                &mut anak_areas
             } else {
-                *dewasa_areas.entry(area_label).or_insert(0) += 1;
-            }
+                &mut dewasa_areas
+            };
+            let entry = target.entry(area_label).or_insert((0, 0.0, 0.0, 0));
+            entry.0 += 1;
+            entry.1 += la;
+            entry.2 += lo;
+            entry.3 += dist_m;
         } else if is_anak {
             anak_without_geo += 1;
         } else {
@@ -2267,23 +2323,88 @@ pub(crate) async fn admin_location_analytics(
         }
     }
 
-    let build_areas = |map: HashMap<String, usize>, total_geo: usize| -> Vec<serde_json::Value> {
-        let mut list: Vec<(String, usize)> = map.into_iter().collect();
-        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        list.into_iter()
-            .map(|(area, count)| {
-                let percent = if total_geo == 0 {
-                    0.0
-                } else {
-                    ((count as f64 / total_geo as f64) * 1000.0).round() / 10.0
-                };
-                serde_json::json!({
-                    "area": area,
-                    "count": count,
-                    "percent": percent,
+    let build_areas =
+        |map: HashMap<String, (usize, f64, f64, i64)>, total_geo: usize| -> Vec<serde_json::Value> {
+            let mut list: Vec<(String, usize, f64, f64, i64)> = map
+                .into_iter()
+                .map(|(area, (count, sum_lat, sum_lng, sum_dist))| {
+                    let avg_lat = sum_lat / (count as f64);
+                    let avg_lng = sum_lng / (count as f64);
+                    let avg_dist = ((sum_dist as f64) / (count as f64)).round() as i64;
+                    (area, count, avg_lat, avg_lng, avg_dist)
                 })
-            })
-            .collect()
+                .collect();
+            list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.4.cmp(&b.4)));
+            list.into_iter()
+                .map(|(area, count, avg_lat, avg_lng, distance_meters)| {
+                    let percent = if total_geo == 0 {
+                        0.0
+                    } else {
+                        ((count as f64 / total_geo as f64) * 1000.0).round() / 10.0
+                    };
+                    serde_json::json!({
+                        "area": area,
+                        "count": count,
+                        "percent": percent,
+                        "lat": avg_lat,
+                        "lng": avg_lng,
+                        "distance_meters": distance_meters,
+                        "distance_label": format_distance_label(distance_meters),
+                    })
+                })
+                .collect()
+        };
+
+    let build_distance_stats = |dists: &[i64]| -> serde_json::Value {
+        if dists.is_empty() {
+            return serde_json::json!({
+                "avg_meters": null,
+                "avg_label": "-",
+                "min_meters": null,
+                "min_label": "-",
+                "max_meters": null,
+                "max_label": "-",
+                "radius_buckets": {
+                    "lt_200": 0,
+                    "b_200_500": 0,
+                    "b_500_1000": 0,
+                    "gt_1000": 0,
+                }
+            });
+        }
+        let sum: i64 = dists.iter().sum();
+        let avg_m = ((sum as f64) / (dists.len() as f64)).round() as i64;
+        let min_m = *dists.iter().min().unwrap_or(&0);
+        let max_m = *dists.iter().max().unwrap_or(&0);
+        let mut lt_200 = 0usize;
+        let mut b_200_500 = 0usize;
+        let mut b_500_1000 = 0usize;
+        let mut gt_1000 = 0usize;
+        for &d in dists {
+            if d < 200 {
+                lt_200 += 1;
+            } else if d < 500 {
+                b_200_500 += 1;
+            } else if d <= 1000 {
+                b_500_1000 += 1;
+            } else {
+                gt_1000 += 1;
+            }
+        }
+        serde_json::json!({
+            "avg_meters": avg_m,
+            "avg_label": format_distance_label(avg_m),
+            "min_meters": min_m,
+            "min_label": format_distance_label(min_m),
+            "max_meters": max_m,
+            "max_label": format_distance_label(max_m),
+            "radius_buckets": {
+                "lt_200": lt_200,
+                "b_200_500": b_200_500,
+                "b_500_1000": b_500_1000,
+                "gt_1000": gt_1000,
+            }
+        })
     };
 
     let mut uncached_clusters: Vec<serde_json::Value> = uncached_map
@@ -2307,6 +2428,12 @@ pub(crate) async fn admin_location_analytics(
 
     Ok(Json(serde_json::json!({
         "generated_at": Utc::now(),
+        "venue": {
+            "name": venue_name,
+            "lat": venue_lat,
+            "lng": venue_lng,
+            "address": venue_address,
+        },
         "summary": {
             "total_warga": dewasa_with_geo + dewasa_without_geo + anak_with_geo + anak_without_geo,
             "total_dewasa": dewasa_with_geo + dewasa_without_geo,
@@ -2319,12 +2446,14 @@ pub(crate) async fn admin_location_analytics(
             "total": dewasa_with_geo + dewasa_without_geo,
             "total_with_geo": dewasa_with_geo,
             "total_without_geo": dewasa_without_geo,
+            "distance_stats": build_distance_stats(&dewasa_dists),
             "areas": build_areas(dewasa_areas, dewasa_with_geo),
         },
         "anak": {
             "total": anak_with_geo + anak_without_geo,
             "total_with_geo": anak_with_geo,
             "total_without_geo": anak_without_geo,
+            "distance_stats": build_distance_stats(&anak_dists),
             "areas": build_areas(anak_areas, anak_with_geo),
         },
         "uncached_clusters": uncached_clusters,

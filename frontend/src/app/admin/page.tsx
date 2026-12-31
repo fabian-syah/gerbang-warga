@@ -102,6 +102,7 @@ export default function AdminDashboardPage() {
   const [logItems, setLogItems] = useState<AdminLogItem[]>([]);
   const [auditItems, setAuditItems] = useState<AuditLogItem[]>([]);
   const [locationData, setLocationData] = useState<LocationAnalyticsResponse | null>(null);
+  const [locationSort, setLocationSort] = useState<"ramai" | "terdekat" | "terjauh">("ramai");
   const [resolvingLocations, setResolvingLocations] = useState(false);
   const [resolveProgress, setResolveProgress] = useState<string>("");
   const [logStatus, setLogStatus] = useState("");
@@ -524,17 +525,21 @@ export default function AdminDashboardPage() {
     try {
       for (let i = 0; i < clusters.length; i++) {
         const c = clusters[i];
-        setResolveProgress(`Memetakan wilayah ${i + 1}/${clusters.length}...`);
+        setResolveProgress(`${i + 1} / ${clusters.length} selesai`);
         try {
           const resp = await fetch(
             `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
               String(c.lat)
-            )}&lon=${encodeURIComponent(String(c.lng))}&zoom=14&accept-language=id`,
+            )}&lon=${encodeURIComponent(String(c.lng))}&zoom=16&accept-language=id`,
             { headers: { Accept: "application/json" } }
           );
           if (resp.ok) {
             const json = (await resp.json()) as {
+              name?: string;
               address?: {
+                road?: string;
+                amenity?: string;
+                building?: string;
                 village?: string;
                 suburb?: string;
                 neighbourhood?: string;
@@ -547,16 +552,13 @@ export default function AdminDashboardPage() {
               };
             };
             const a = json.address ?? {};
+            const place = a.amenity || a.building || json.name || a.road || "";
             const kel = a.village || a.suburb || a.neighbourhood || a.hamlet || "";
             const kec = a.city_district || a.municipality || a.county || a.town || "";
-            const label =
-              kel && kec
-                ? `Kel. ${kel}, Kec. ${kec}`
-                : kel
-                  ? `Kel. ${kel}`
-                  : kec
-                    ? `Kec. ${kec}`
-                    : a.city || "";
+            const parts = [place, kel ? `Kel. ${kel}` : "", kec ? `Kec. ${kec}` : ""].filter(
+              (p, idx, arr) => Boolean(p) && arr.indexOf(p) === idx
+            );
+            const label = parts.length > 0 ? parts.join(", ") : a.city || "";
             if (label) {
               updates.push({ ids: c.ids, label });
             }
@@ -564,8 +566,8 @@ export default function AdminDashboardPage() {
         } catch {
           // ignore individual geocode failure
         }
-        // Be gentle with Nominatim rate limit
-        await new Promise((r) => setTimeout(r, 900));
+        // Throttle ~1.1s/request to respect Nominatim policy
+        await new Promise((r) => setTimeout(r, 1100));
       }
       if (updates.length > 0) {
         const saved = await adminCacheLocationLabels(updates);
@@ -1613,23 +1615,48 @@ export default function AdminDashboardPage() {
         )}
         {/* TAB 6: AUDIT LOG (APPEND-ONLY) */}
         {tab === "lokasi" && (
-          <section className="space-y-6 rounded-3xl border border-white/80 bg-white/90 p-5 shadow-sm sm:p-6">
+          <section className="space-y-6 rounded-3xl border border-white/80 bg-white/95 p-5 shadow-sm sm:p-6">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <h2 className="font-display text-2xl font-bold text-slate-900">
                   Laporan Analisa Lokasi Warga
                 </h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Sebaran kelurahan/kecamatan dari koordinat GPS pendaftaran, dipisahkan antara{" "}
-                  <strong>Dewasa</strong> dan <strong>Anak</strong> (urut paling ramai → paling sedikit).
-                </p>
+                {locationData?.venue && (
+                  <p className="mt-1 text-sm font-semibold text-slate-800">
+                    Titik Kumpul: {locationData.venue.name} (
+                    <a
+                      href={`https://www.google.com/maps?q=${locationData.venue.lat},${locationData.venue.lng}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono text-blue-700 underline hover:text-blue-900"
+                    >
+                      {locationData.venue.lat}, {locationData.venue.lng}
+                    </a>
+                    )
+                  </p>
+                )}
+                {locationData?.venue?.address && (
+                  <p className="mt-0.5 text-xs text-slate-600">{locationData.venue.address}</p>
+                )}
                 {locationData && (
                   <p className="mt-1 text-xs text-slate-500">
                     Diperbarui: {formatTanggalIndo(locationData.generated_at)} WIB
                   </p>
                 )}
               </div>
-              <div className="flex flex-wrap gap-2 print:hidden">
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
+                <select
+                  aria-label="Urutkan tabel wilayah"
+                  value={locationSort}
+                  onChange={(e) =>
+                    setLocationSort(e.target.value as "ramai" | "terdekat" | "terjauh")
+                  }
+                  className="min-h-[44px] rounded-2xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900"
+                >
+                  <option value="ramai">Urut: Paling Ramai</option>
+                  <option value="terdekat">Urut: Terdekat</option>
+                  <option value="terjauh">Urut: Terjauh</option>
+                </select>
                 <button
                   type="button"
                   disabled={resolvingLocations}
@@ -1639,7 +1666,7 @@ export default function AdminDashboardPage() {
                   {resolvingLocations
                     ? resolveProgress || "Memetakan..."
                     : locationData && locationData.summary.uncached_clusters_count > 0
-                      ? `Petakan Wilayah (${locationData.summary.uncached_clusters_count})`
+                      ? `Petakan Wilayah Otomatis (${locationData.summary.uncached_clusters_count})`
                       : "Muat Ulang Analisa"}
                 </button>
                 <button
@@ -1685,92 +1712,156 @@ export default function AdminDashboardPage() {
                   </div>
                 </div>
 
-                {(locationData.dewasa.areas.length > 0 || locationData.anak.areas.length > 0) && (
-                  <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-sm text-slate-800">
-                    <p className="font-bold text-slate-900">Ringkasan Insight Otomatis:</p>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-5">
-                      {locationData.dewasa.areas[0] && (
-                        <li>
-                          <strong>Warga Dewasa terbanyak:</strong>{" "}
-                          {locationData.dewasa.areas[0].area} ({locationData.dewasa.areas[0].count}{" "}
-                          orang · {locationData.dewasa.areas[0].percent}%).
-                        </li>
-                      )}
-                      {locationData.anak.areas[0] && (
-                        <li>
-                          <strong>Warga Anak terbanyak:</strong> {locationData.anak.areas[0].area} (
-                          {locationData.anak.areas[0].count} anak ·{" "}
-                          {locationData.anak.areas[0].percent}%).
-                        </li>
-                      )}
-                      {locationData.summary.uncached_clusters_count > 0 && (
-                        <li className="text-amber-800">
-                          Klik <strong>Petakan Wilayah</strong> untuk mengubah titik koordinat menjadi
-                          nama kelurahan/kecamatan resmi dari OpenStreetMap.
-                        </li>
-                      )}
-                    </ul>
-                  </div>
-                )}
+                {/* Ringkasan Radius Kedatangan (Dewasa vs Anak) */}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {[
+                    {
+                      title: "Ringkasan Radius Kedatangan — Dewasa",
+                      border: "border-emerald-200",
+                      bg: "bg-emerald-50/40",
+                      pill: "bg-emerald-100 text-emerald-800",
+                      stats: locationData.dewasa.distance_stats,
+                    },
+                    {
+                      title: "Ringkasan Radius Kedatangan — Anak",
+                      border: "border-sky-200",
+                      bg: "bg-sky-50/40",
+                      pill: "bg-sky-100 text-sky-800",
+                      stats: locationData.anak.distance_stats,
+                    },
+                  ].map((card) => (
+                    <div
+                      key={card.title}
+                      className={`rounded-2xl border ${card.border} ${card.bg} p-4`}
+                    >
+                      <p className="text-sm font-bold text-slate-900">{card.title}</p>
+                      <div className="mt-2 grid grid-cols-3 gap-2 text-center text-xs">
+                        <div className="rounded-xl bg-white p-2 ring-1 ring-slate-200">
+                          <p className="font-semibold text-slate-500">Rata-rata</p>
+                          <p className="mt-0.5 font-mono text-sm font-bold text-slate-900">
+                            {card.stats.avg_label}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-white p-2 ring-1 ring-slate-200">
+                          <p className="font-semibold text-slate-500">Terdekat</p>
+                          <p className="mt-0.5 font-mono text-sm font-bold text-emerald-700">
+                            {card.stats.min_label}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-white p-2 ring-1 ring-slate-200">
+                          <p className="font-semibold text-slate-500">Terjauh</p>
+                          <p className="mt-0.5 font-mono text-sm font-bold text-rose-700">
+                            {card.stats.max_label}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="mt-3 grid grid-cols-4 gap-1.5 text-center text-[11px]">
+                        <div className={`rounded-lg px-2 py-1.5 font-bold ${card.pill}`}>
+                          &lt; 200 m: {card.stats.radius_buckets.lt_200}
+                        </div>
+                        <div className={`rounded-lg px-2 py-1.5 font-bold ${card.pill}`}>
+                          200–500 m: {card.stats.radius_buckets.b_200_500}
+                        </div>
+                        <div className={`rounded-lg px-2 py-1.5 font-bold ${card.pill}`}>
+                          500 m–1 km: {card.stats.radius_buckets.b_500_1000}
+                        </div>
+                        <div className={`rounded-lg px-2 py-1.5 font-bold ${card.pill}`}>
+                          &gt; 1 km: {card.stats.radius_buckets.gt_1000}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
 
-                <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                {/* Tabel Wilayah Dewasa & Anak */}
+                <div className="space-y-6">
                   {[
                     {
                       title: "Warga Dewasa (KTP)",
                       badgeClass: "bg-emerald-100 text-emerald-800",
-                      barClass: "bg-emerald-500",
                       group: locationData.dewasa,
                     },
                     {
                       title: "Warga Anak",
                       badgeClass: "bg-sky-100 text-sky-800",
-                      barClass: "bg-sky-500",
                       group: locationData.anak,
                     },
-                  ].map((section) => (
-                    <div
-                      key={section.title}
-                      className="rounded-2xl border border-slate-200 bg-white p-4"
-                    >
-                      <div className="flex items-center justify-between gap-2 pb-3">
-                        <h3 className="font-display text-lg font-bold text-slate-900">
-                          {section.title}
-                        </h3>
-                        <span
-                          className={`rounded-full px-3 py-0.5 text-xs font-bold ${section.badgeClass}`}
-                        >
-                          {section.group.total_with_geo} berlokasi GPS
-                        </span>
-                      </div>
+                  ].map((section) => {
+                    const sortedAreas = [...section.group.areas].sort((a, b) => {
+                      if (locationSort === "terdekat") {
+                        return a.distance_meters - b.distance_meters || b.count - a.count;
+                      }
+                      if (locationSort === "terjauh") {
+                        return b.distance_meters - a.distance_meters || b.count - a.count;
+                      }
+                      return b.count - a.count || a.distance_meters - b.distance_meters;
+                    });
 
-                      {section.group.areas.length === 0 ? (
-                        <p className="py-6 text-center text-sm text-slate-500">
-                          Belum ada data lokasi untuk kategori ini.
-                        </p>
-                      ) : (
-                        <div className="space-y-3">
-                          {section.group.areas.map((row, idx) => (
-                            <div key={row.area} className="space-y-1">
-                              <div className="flex items-baseline justify-between gap-2 text-sm">
-                                <span className="font-semibold text-slate-900">
-                                  {idx + 1}. {row.area}
-                                </span>
-                                <span className="shrink-0 font-mono text-xs font-bold text-slate-700">
-                                  {row.count} ({row.percent}%)
-                                </span>
-                              </div>
-                              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                                <div
-                                  className={`h-full rounded-full ${section.barClass}`}
-                                  style={{ width: `${Math.min(100, Math.max(2, row.percent))}%` }}
-                                />
-                              </div>
-                            </div>
-                          ))}
+                    return (
+                      <div
+                        key={section.title}
+                        className="rounded-2xl border border-slate-200 bg-white p-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+                          <h3 className="font-display text-lg font-bold text-slate-900">
+                            {section.title}
+                          </h3>
+                          <span
+                            className={`rounded-full px-3 py-0.5 text-xs font-bold ${section.badgeClass}`}
+                          >
+                            {section.group.total_with_geo} berlokasi GPS
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  ))}
+
+                        {sortedAreas.length === 0 ? (
+                          <p className="py-6 text-center text-sm text-slate-500">
+                            Belum ada data lokasi untuk kategori ini.
+                          </p>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full min-w-[540px] border-collapse text-left text-sm">
+                              <thead>
+                                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-600">
+                                  <th className="px-3 py-2.5">Nama Tempat / Wilayah</th>
+                                  <th className="px-3 py-2.5 text-right">Jarak Titik Kumpul</th>
+                                  <th className="px-3 py-2.5 text-right">Jumlah Warga</th>
+                                  <th className="px-3 py-2.5 text-right">Persentase (%)</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {sortedAreas.map((row, idx) => (
+                                  <tr key={`${section.title}-${row.area}`} className="hover:bg-slate-50/70">
+                                    <td className="px-3 py-2.5 font-medium text-slate-900">
+                                      <span className="mr-1.5 font-mono text-xs text-slate-400">
+                                        {idx + 1}.
+                                      </span>
+                                      <a
+                                        href={`https://www.google.com/maps?q=${row.lat},${row.lng}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-blue-700 hover:underline"
+                                      >
+                                        {row.area}
+                                      </a>
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800">
+                                      {row.distance_label}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900">
+                                      {row.count}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-700">
+                                      {row.percent}%
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

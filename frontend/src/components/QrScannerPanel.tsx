@@ -23,6 +23,7 @@ export function QrScannerPanel({
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
+  const [mirrorPreview, setMirrorPreview] = useState(false);
   const [deviceIds, setDeviceIds] = useState<string[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -187,6 +188,16 @@ export function QrScannerPanel({
           const videoEl = document.querySelector(`#${READER_ID} video`) as HTMLVideoElement | null;
           const stream = videoEl?.srcObject as MediaStream | null;
           const track = stream?.getVideoTracks()?.[0] ?? null;
+          const actualFacing = track?.getSettings?.()?.facingMode;
+          if (actualFacing === "user") {
+            setFacing("user");
+            setMirrorPreview(true);
+          } else if (actualFacing === "environment") {
+            setFacing("environment");
+            setMirrorPreview(false);
+          } else {
+            setMirrorPreview(mode === "user");
+          }
           const caps = track?.getCapabilities?.() as
             | (MediaTrackCapabilities & { torch?: boolean })
             | undefined;
@@ -241,6 +252,7 @@ export function QrScannerPanel({
     const nextFacing: "environment" | "user" = facing === "environment" ? "user" : "environment";
     const ids = deviceIds.length > 0 ? deviceIds : await refreshDevices();
     setFacing(nextFacing);
+    setMirrorPreview(nextFacing === "user");
 
     if (ids.length > 1) {
       const currentIdx = ids.findIndex((id) => id === activeDeviceId);
@@ -261,7 +273,10 @@ export function QrScannerPanel({
           scanFlash ? "border-emerald-400 ring-4 ring-emerald-400/40" : "border-slate-200"
         } ${scanning ? "min-h-[260px]" : "hidden"}`}
       >
-        <div id={READER_ID} className="w-full [&_video]:transform-none!" />
+        <div
+          id={READER_ID}
+          className={`w-full ${mirrorPreview ? "[&_video]:-scale-x-100" : "[&_video]:transform-none"}`}
+        />
         {scanning && (
           <div
             aria-hidden="true"
@@ -304,6 +319,17 @@ export function QrScannerPanel({
               className="min-h-[48px] flex-1 rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 hover:bg-slate-50"
             >
               Ganti Kamera ({facing === "environment" ? "Belakang" : "Depan"})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMirrorPreview((v) => !v)}
+              className={`min-h-[48px] rounded-2xl border px-3.5 py-2.5 text-sm font-semibold transition ${
+                mirrorPreview
+                  ? "border-sky-400 bg-sky-50 text-sky-900"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {mirrorPreview ? "Mirror: On" : "Mirror: Off"}
             </button>
             {torchSupported && (
               <button

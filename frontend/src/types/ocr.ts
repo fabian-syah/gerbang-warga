@@ -360,12 +360,32 @@ export interface LocationAnalyticsArea {
   area: string;
   count: number;
   percent: number;
+  lat: number;
+  lng: number;
+  distance_meters: number;
+  distance_label: string;
+}
+
+export interface LocationDistanceStats {
+  avg_meters: number | null;
+  avg_label: string;
+  min_meters: number | null;
+  min_label: string;
+  max_meters: number | null;
+  max_label: string;
+  radius_buckets: {
+    lt_200: number;
+    b_200_500: number;
+    b_500_1000: number;
+    gt_1000: number;
+  };
 }
 
 export interface LocationAnalyticsGroup {
   total: number;
   total_with_geo: number;
   total_without_geo: number;
+  distance_stats: LocationDistanceStats;
   areas: LocationAnalyticsArea[];
 }
 
@@ -379,6 +399,12 @@ export interface LocationUncachedCluster {
 
 export interface LocationAnalyticsResponse {
   generated_at: string;
+  venue: {
+    name: string;
+    lat: number;
+    lng: number;
+    address: string;
+  };
   summary: {
     total_warga: number;
     total_dewasa: number;

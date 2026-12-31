@@ -2898,7 +2898,7 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
         .await?;
 
     sqlx::query(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_kunjungan_nomor_undian_unique \
+        "CREATE INDEX IF NOT EXISTS idx_kunjungan_nomor_undian \
          ON kunjungan (nomor_undian) \
          WHERE nomor_undian IS NOT NULL AND nomor_undian <> ''",
     )
