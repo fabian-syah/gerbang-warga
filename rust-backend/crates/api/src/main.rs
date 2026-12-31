@@ -26,7 +26,7 @@ use face::{
 };
 use futures::stream::Stream;
 use gerbang_core::{
-    crypto::{decode_hex_key, decrypt_aes_gcm, encrypt_aes_gcm, hash_nik},
+    crypto::{decode_hex_key, decrypt_aes_gcm, encrypt_aes_gcm, hash_child_key, hash_nik},
     nik::validate_nik,
     types::{JobResponse, JobStatus},
 };
@@ -756,6 +756,129 @@ pub(crate) fn qr_expired_error() -> (StatusCode, Json<ErrorBody>) {
     )
 }
 
+/// Operational date in WIB (Asia/Jakarta), rolling over at 05:00 WIB to match daily-reset.sh.
+pub(crate) fn operational_date_wib(now: DateTime<Utc>) -> chrono::NaiveDate {
+    (now + chrono::Duration::hours(2)).date_naive()
+}
+
+fn format_date_id(d: chrono::NaiveDate) -> String {
+    d.format("%d-%m-%Y").to_string()
+}
+
+async fn check_weekly_participation_limit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    op_date: chrono::NaiveDate,
+    kind: &str,
+    nik_hash_hex: Option<&str>,
+    child_key_hash: Option<&str>,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    let window_start = op_date - chrono::Duration::days(6);
+    let yesterday = op_date - chrono::Duration::days(1);
+
+    let dates: Vec<chrono::NaiveDate> = if kind == "anak" {
+        sqlx::query_scalar(
+            "SELECT DISTINCT event_date FROM riwayat_partisipasi \
+             WHERE event_date >= $1 AND event_date <= $2 \
+               AND ( \
+                 ($3::text IS NOT NULL AND child_key_hash = $3) \
+                 OR ($4::text IS NOT NULL AND nik_hash = $4) \
+               ) \
+             ORDER BY event_date ASC",
+        )
+        .bind(window_start)
+        .bind(op_date)
+        .bind(child_key_hash)
+        .bind(nik_hash_hex)
+        .fetch_all(&mut **tx)
+        .await
+    } else {
+        sqlx::query_scalar(
+            "SELECT DISTINCT event_date FROM riwayat_partisipasi \
+             WHERE event_date >= $1 AND event_date <= $2 \
+               AND $3::text IS NOT NULL AND nik_hash = $3 \
+             ORDER BY event_date ASC",
+        )
+        .bind(window_start)
+        .bind(op_date)
+        .bind(nik_hash_hex)
+        .fetch_all(&mut **tx)
+        .await
+    }
+    .map_err(|e| {
+        error!("check weekly participation error: {}", e);
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal memeriksa riwayat kunjungan mingguan",
+        )
+    })?;
+
+    if dates.contains(&yesterday) {
+        let boleh = op_date + chrono::Duration::days(1);
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "CONSECUTIVE_DAY_BLOCKED",
+            format!(
+                "Warga ini sudah terdaftar kemarin ({}). Tidak diperbolehkan mendaftar 2 hari berturut-turut — dapat mendaftar kembali mulai {}.",
+                format_date_id(yesterday),
+                format_date_id(boleh),
+            ),
+        ));
+    }
+
+    if dates.len() >= 2 {
+        let list_str = dates
+            .iter()
+            .map(|d| format_date_id(*d))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let oldest = dates[0];
+        let boleh = oldest + chrono::Duration::days(7);
+        return Err(api_error_coded(
+            StatusCode::CONFLICT,
+            "WEEKLY_LIMIT_REACHED",
+            format!(
+                "Batas maksimal 2x kunjungan dalam 7 hari sudah tercapai (tercatat pada {}). Dapat mendaftar kembali mulai {}.",
+                list_str,
+                format_date_id(boleh),
+            ),
+        ));
+    }
+
+    Ok(())
+}
+
+async fn record_participation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    op_date: chrono::NaiveDate,
+    kind: &str,
+    nik_hash_hex: Option<&str>,
+    child_key_hash: Option<&str>,
+    resident_id: Uuid,
+    nama_display: &str,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    sqlx::query(
+        "INSERT INTO riwayat_partisipasi (event_date, kind, nik_hash, child_key_hash, resident_id, nama_display) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(op_date)
+    .bind(kind)
+    .bind(nik_hash_hex)
+    .bind(child_key_hash)
+    .bind(resident_id)
+    .bind(nama_display)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| {
+        error!("insert riwayat_partisipasi error: {}", e);
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal mencatat riwayat partisipasi",
+        )
+    })?;
+    Ok(())
+}
+
 pub(crate) async fn write_audit_log(
     db: &PgPool,
     session: &PetugasSession,
@@ -1128,6 +1251,9 @@ async fn insert_resident_inner(
         ));
     }
     let quota_number = (dewasa_count + 1) as i32;
+    let op_date = operational_date_wib(qr_issued_at);
+    let nik_hash_hex = to_hex(&nik_hash);
+    check_weekly_participation_limit(&mut tx, op_date, "dewasa", Some(&nik_hash_hex), None).await?;
 
     // Check ban match before saving (enforced above).
     sqlx::query(
@@ -1162,6 +1288,8 @@ async fn insert_resident_inner(
         error!("db insert error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal simpan data")
     })?;
+
+    record_participation(&mut tx, op_date, "dewasa", Some(&nik_hash_hex), None, id, nama).await?;
 
     tx.commit().await.map_err(|e| {
         error!("dewasa commit tx error: {}", e);
@@ -1254,6 +1382,8 @@ async fn public_config(State(state): State<AppState>) -> Json<serde_json::Value>
 struct AnakReq {
     nama: String,
     usia: i16,
+    #[serde(default)]
+    tanggal_lahir: Option<String>,
     consent_guardian: bool,
     #[serde(default)]
     guardian_name: Option<String>,
@@ -1434,6 +1564,16 @@ async fn insert_anak_inner(
         ));
     }
     let quota_number = (anak_count + 1) as i32;
+    let op_date = operational_date_wib(now);
+    let dob_key = body
+        .tanggal_lahir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| body.usia.to_string());
+    let child_key = hash_child_key(nama, &dob_key);
+    check_weekly_participation_limit(&mut tx, op_date, "anak", None, Some(&child_key)).await?;
 
     sqlx::query(
         "INSERT INTO residents \
@@ -1466,6 +1606,8 @@ async fn insert_anak_inner(
         error!("anak insert db error: {}", e);
         api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menyimpan pendaftaran anak")
     })?;
+
+    record_participation(&mut tx, op_date, "anak", None, Some(&child_key), id, nama).await?;
 
     tx.commit().await.map_err(|e| {
         error!("anak commit tx error: {}", e);
@@ -3055,6 +3197,68 @@ async fn run_migrations_and_seed(db: &PgPool, pepper: &[u8; 32]) -> anyhow::Resu
     let _ = sqlx::query("CREATE SEQUENCE IF NOT EXISTS nomor_undian_dewasa_seq START WITH 1 INCREMENT BY 1")
         .execute(db)
         .await;
+
+    // 013_riwayat_partisipasi.sql (permanent participation history, NOT truncated at 05:00 WIB)
+    let _ = sqlx::query(
+        "CREATE TABLE IF NOT EXISTS riwayat_partisipasi ( \
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(), \
+            event_date DATE NOT NULL, \
+            kind TEXT NOT NULL CHECK (kind IN ('dewasa', 'anak')), \
+            nik_hash TEXT, \
+            child_key_hash TEXT, \
+            resident_id UUID, \
+            nama_display TEXT, \
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+        )",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_riwayat_partisipasi_nik_date ON riwayat_partisipasi (nik_hash, event_date)",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_riwayat_partisipasi_child_date ON riwayat_partisipasi (child_key_hash, event_date)",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_riwayat_partisipasi_event_date ON riwayat_partisipasi (event_date)",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_riwayat_partisipasi_nik_unique_day \
+         ON riwayat_partisipasi (nik_hash, event_date) \
+         WHERE nik_hash IS NOT NULL AND nik_hash <> ''",
+    )
+    .execute(db)
+    .await;
+    let _ = sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_riwayat_partisipasi_child_unique_day \
+         ON riwayat_partisipasi (child_key_hash, event_date) \
+         WHERE child_key_hash IS NOT NULL AND child_key_hash <> ''",
+    )
+    .execute(db)
+    .await;
+
+    // Idempotent backfill from residents >= 2026-12-31 WIB
+    let _ = sqlx::query(
+        "INSERT INTO riwayat_partisipasi (event_date, kind, nik_hash, child_key_hash, resident_id, created_at) \
+         SELECT ((created_at AT TIME ZONE 'Asia/Jakarta') - INTERVAL '5 hours')::date, \
+                kind, \
+                CASE WHEN nik_hash IS NOT NULL THEN encode(nik_hash, 'hex') ELSE NULL END, \
+                NULL, \
+                id, \
+                created_at \
+         FROM residents \
+         WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date >= DATE '2026-12-31' \
+           AND kind = 'dewasa' \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(db)
+    .await;
 
     let default_user = std::env::var("PETUGAS_DEFAULT_USER")
         .unwrap_or_else(|_| "petugas".into())

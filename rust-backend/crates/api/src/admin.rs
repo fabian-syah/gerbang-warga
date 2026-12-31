@@ -15,8 +15,9 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    api_error, api_error_coded, emit_event, is_qr_expired, lookup_warga_inner, qr_expired_error,
-    require_admin, require_booth, require_petugas, to_hex, write_audit_log, AppState, ErrorBody,
+    api_error, api_error_coded, emit_event, is_qr_expired, lookup_warga_inner,
+    operational_date_wib, qr_expired_error, require_admin, require_booth, require_petugas, to_hex,
+    write_audit_log, AppState, ErrorBody,
 };
 
 pub(crate) fn mask_name(name: &str) -> String {
@@ -838,6 +839,14 @@ pub(crate) async fn admin_delete_warga(
     if res.rows_affected() == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Warga tidak ditemukan"));
     }
+    let op_date = operational_date_wib(Utc::now());
+    let _ = sqlx::query(
+        "DELETE FROM riwayat_partisipasi WHERE resident_id = $1 AND event_date = $2",
+    )
+    .bind(id)
+    .bind(op_date)
+    .execute(&state.db)
+    .await;
     write_audit_log(
         &state.db,
         &session,
@@ -883,6 +892,15 @@ pub(crate) async fn admin_bulk_delete_warga(
             error!("admin bulk delete warga error: {}", e);
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal menghapus data warga terpilih")
         })?;
+
+    let op_date = operational_date_wib(Utc::now());
+    let _ = sqlx::query(
+        "DELETE FROM riwayat_partisipasi WHERE resident_id = ANY($1) AND event_date = $2",
+    )
+    .bind(&body.ids)
+    .bind(op_date)
+    .execute(&mut *tx)
+    .await;
 
     tx.commit().await.map_err(|e| {
         error!("bulk delete commit tx error: {}", e);
@@ -2267,8 +2285,9 @@ pub(crate) async fn admin_location_analytics(
     let mut anak_with_geo: usize = 0;
     let mut anak_without_geo: usize = 0;
 
-    // Group uncached coordinates by rounded ~1.1km grid cell so browser reverse-geocoding is fast & gentle
+    // Group uncached coordinates and ALL coordinates by rounded ~1.1km grid cell
     let mut uncached_map: HashMap<String, (f64, f64, Vec<Uuid>)> = HashMap::new();
+    let mut all_map: HashMap<String, (f64, f64, Vec<Uuid>)> = HashMap::new();
 
     for r in rows {
         let id: Uuid = r.get("id");
@@ -2287,13 +2306,18 @@ pub(crate) async fn admin_location_analytics(
                 dewasa_with_geo += 1;
                 dewasa_dists.push(dist_m);
             }
+            let g_lat = (la * 100.0).round() / 100.0;
+            let g_lng = (lo * 100.0).round() / 100.0;
+            let key = format!("{g_lat:.2},{g_lng:.2}");
+            all_map
+                .entry(key.clone())
+                .or_insert_with(|| (la, lo, Vec::new()))
+                .2
+                .push(id);
             let raw_label = label_opt.unwrap_or_default();
             let area_label = if is_raw_coord_label(&raw_label) {
-                let g_lat = (la * 100.0).round() / 100.0;
-                let g_lng = (lo * 100.0).round() / 100.0;
-                let key = format!("{g_lat:.2},{g_lng:.2}");
                 uncached_map
-                    .entry(key.clone())
+                    .entry(key)
                     .or_insert_with(|| (la, lo, Vec::new()))
                     .2
                     .push(id);
@@ -2426,6 +2450,25 @@ pub(crate) async fn admin_location_analytics(
             .cmp(&a["count"].as_u64().unwrap_or(0))
     });
 
+    let mut all_clusters: Vec<serde_json::Value> = all_map
+        .into_iter()
+        .map(|(grid_key, (lat, lng, ids))| {
+            serde_json::json!({
+                "grid_key": grid_key,
+                "lat": lat,
+                "lng": lng,
+                "count": ids.len(),
+                "ids": ids,
+            })
+        })
+        .collect();
+    all_clusters.sort_by(|a, b| {
+        b["count"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["count"].as_u64().unwrap_or(0))
+    });
+
     Ok(Json(serde_json::json!({
         "generated_at": Utc::now(),
         "venue": {
@@ -2441,6 +2484,7 @@ pub(crate) async fn admin_location_analytics(
             "total_with_geo": dewasa_with_geo + anak_with_geo,
             "total_without_geo": dewasa_without_geo + anak_without_geo,
             "uncached_clusters_count": uncached_clusters.len(),
+            "all_clusters_count": all_clusters.len(),
         },
         "dewasa": {
             "total": dewasa_with_geo + dewasa_without_geo,
@@ -2457,6 +2501,7 @@ pub(crate) async fn admin_location_analytics(
             "areas": build_areas(anak_areas, anak_with_geo),
         },
         "uncached_clusters": uncached_clusters,
+        "all_clusters": all_clusters,
     })))
 }
 

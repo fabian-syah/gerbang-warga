@@ -412,8 +412,10 @@ export interface LocationAnalyticsResponse {
     total_with_geo: number;
     total_without_geo: number;
     uncached_clusters_count: number;
+    all_clusters_count?: number;
   };
   dewasa: LocationAnalyticsGroup;
   anak: LocationAnalyticsGroup;
   uncached_clusters: LocationUncachedCluster[];
+  all_clusters?: LocationUncachedCluster[];
 }

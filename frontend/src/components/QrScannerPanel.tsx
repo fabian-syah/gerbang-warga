@@ -13,6 +13,21 @@ interface QrScannerPanelProps {
 
 const READER_ID = "gw-qr-reader";
 
+function isLikelyDesktopOrWebcam(trackLabel?: string, totalCameras?: number): boolean {
+  if (typeof navigator !== "undefined") {
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    if (!isMobile) return true;
+  }
+  if (typeof totalCameras === "number" && totalCameras <= 1) return true;
+  if (
+    trackLabel &&
+    /facetime|webcam|integrated|built-in|hd camera|usb/i.test(trackLabel)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function QrScannerPanel({
   onScan,
   keepAlive = true,
@@ -189,7 +204,9 @@ export function QrScannerPanel({
           const stream = videoEl?.srcObject as MediaStream | null;
           const track = stream?.getVideoTracks()?.[0] ?? null;
           const actualFacing = track?.getSettings?.()?.facingMode;
-          if (actualFacing === "user") {
+          const allIds = await refreshDevices();
+          const desktopCam = isLikelyDesktopOrWebcam(track?.label, allIds.length);
+          if (desktopCam || actualFacing === "user") {
             setFacing("user");
             setMirrorPreview(true);
           } else if (actualFacing === "environment") {
@@ -302,12 +319,12 @@ export function QrScannerPanel({
         </div>
       )}
 
-      <div className="flex flex-col gap-2.5 sm:flex-row">
+      <div className="flex flex-wrap gap-2">
         {!scanning ? (
           <button
             type="button"
             onClick={() => void startScanner(facing, activeDeviceId)}
-            className="min-h-[50px] flex-1 rounded-2xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 sm:text-base"
+            className="min-h-[50px] w-full rounded-2xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 sm:text-base"
           >
             Buka Kamera Scan QR
           </button>
@@ -316,14 +333,14 @@ export function QrScannerPanel({
             <button
               type="button"
               onClick={() => void handleSwitchCamera()}
-              className="min-h-[48px] flex-1 rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+              className="min-h-[44px] flex-1 basis-[150px] rounded-2xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50"
             >
               Ganti Kamera ({facing === "environment" ? "Belakang" : "Depan"})
             </button>
             <button
               type="button"
               onClick={() => setMirrorPreview((v) => !v)}
-              className={`min-h-[48px] rounded-2xl border px-3.5 py-2.5 text-sm font-semibold transition ${
+              className={`min-h-[44px] shrink-0 rounded-2xl border px-3 py-2 text-sm font-semibold transition ${
                 mirrorPreview
                   ? "border-sky-400 bg-sky-50 text-sky-900"
                   : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -335,7 +352,7 @@ export function QrScannerPanel({
               <button
                 type="button"
                 onClick={() => void handleToggleTorch()}
-                className={`min-h-[48px] rounded-2xl border px-4 py-2.5 text-sm font-semibold transition ${
+                className={`min-h-[44px] shrink-0 rounded-2xl border px-3 py-2 text-sm font-semibold transition ${
                   torchOn
                     ? "border-amber-400 bg-amber-300 text-slate-950"
                     : "border-slate-300 bg-white text-slate-900 hover:bg-slate-50"
@@ -347,7 +364,7 @@ export function QrScannerPanel({
             <button
               type="button"
               onClick={() => void stopScanner()}
-              className="min-h-[48px] rounded-2xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              className="min-h-[44px] shrink-0 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
               Tutup Kamera
             </button>
