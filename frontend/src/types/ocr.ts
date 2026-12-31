@@ -51,6 +51,7 @@ export interface ResidentPayload {
 export interface AnakPayload {
   nama: string;
   usia: number;
+  nama_ibu?: string;
   consent_guardian: boolean;
   guardian_name?: string;
   face_base64: string;

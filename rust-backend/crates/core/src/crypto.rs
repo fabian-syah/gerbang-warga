@@ -50,11 +50,12 @@ pub fn normalize_identity_text(input: &str) -> String {
     out.trim_end().to_string()
 }
 
-pub fn hash_child_key(nama_lengkap: &str, tanggal_lahir: &str) -> String {
+pub fn hash_child_key(nama_anak: &str, usia: i32, nama_ibu: &str) -> String {
     let key = format!(
-        "{}|{}",
-        normalize_identity_text(nama_lengkap),
-        normalize_identity_text(tanggal_lahir)
+        "{}|{}|{}",
+        normalize_identity_text(nama_anak),
+        usia,
+        normalize_identity_text(nama_ibu)
     );
     let mut hasher = Sha256::new();
     hasher.update(key.as_bytes());

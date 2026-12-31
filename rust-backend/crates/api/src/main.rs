@@ -1383,6 +1383,8 @@ struct AnakReq {
     nama: String,
     usia: i16,
     #[serde(default)]
+    nama_ibu: Option<String>,
+    #[serde(default)]
     tanggal_lahir: Option<String>,
     consent_guardian: bool,
     #[serde(default)]
@@ -1419,6 +1421,24 @@ async fn insert_anak_inner(
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "Pendaftaran anak hanya berlaku untuk usia 3 sampai 16 tahun.",
+        ));
+    }
+    let nama_ibu_raw = body
+        .nama_ibu
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            body.guardian_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    if nama_ibu_raw.chars().count() < 2 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Nama ibu wajib diisi (minimal 2 karakter).",
         ));
     }
 
@@ -1486,15 +1506,14 @@ async fn insert_anak_inner(
 
     let nama_enc = encrypt_aes_gcm(nama.as_bytes(), &state.enc_key)
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi nama"))?;
-    let guardian_name_enc = body
-        .guardian_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| encrypt_aes_gcm(s.as_bytes(), &state.enc_key).ok());
+    let guardian_name_enc = Some(
+        encrypt_aes_gcm(nama_ibu_raw.as_bytes(), &state.enc_key)
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Gagal enkripsi nama ibu"))?,
+    );
     let payload_bytes = serde_json::to_vec(&serde_json::json!({
         "usia": body.usia,
         "kind": "anak",
+        "nama_ibu": nama_ibu_raw,
     }))
     .unwrap_or_else(|_| b"{}".to_vec());
     let payload_enc = encrypt_aes_gcm(&payload_bytes, &state.enc_key)
@@ -1565,14 +1584,7 @@ async fn insert_anak_inner(
     }
     let quota_number = (anak_count + 1) as i32;
     let op_date = operational_date_wib(now);
-    let dob_key = body
-        .tanggal_lahir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| body.usia.to_string());
-    let child_key = hash_child_key(nama, &dob_key);
+    let child_key = hash_child_key(nama, body.usia as i32, nama_ibu_raw);
     check_weekly_participation_limit(&mut tx, op_date, "anak", None, Some(&child_key)).await?;
 
     sqlx::query(
@@ -3470,6 +3482,53 @@ async fn main() -> anyhow::Result<()> {
         .connect(&db_url)
         .await?;
     run_migrations_and_seed(&db, &pepper).await?;
+
+    // Optional idempotent backfill for existing child rows (>= 2026-12-31 WIB) that have guardian_name_enc
+    if let Ok(anak_rows) = sqlx::query(
+        "SELECT id, nama_enc, age_years, guardian_name_enc, created_at \
+         FROM residents \
+         WHERE kind = 'anak' \
+           AND guardian_name_enc IS NOT NULL \
+           AND age_years IS NOT NULL \
+           AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= DATE '2026-12-31'",
+    )
+    .fetch_all(&db)
+    .await
+    {
+        for r in anak_rows {
+            let id: Uuid = r.get("id");
+            let nama_enc: Vec<u8> = r.get("nama_enc");
+            let age_years: i16 = r.get("age_years");
+            let guardian_enc: Vec<u8> = r.get("guardian_name_enc");
+            let created_at: DateTime<Utc> = r.get("created_at");
+            let nama_opt = decrypt_aes_gcm(&nama_enc, &enc_key)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok());
+            let ibu_opt = decrypt_aes_gcm(&guardian_enc, &enc_key)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok());
+            if let (Some(n), Some(ibu)) = (nama_opt, ibu_opt) {
+                let n_trim = n.trim();
+                let ibu_trim = ibu.trim();
+                if !n_trim.is_empty() && ibu_trim.chars().count() >= 2 {
+                    let child_key = hash_child_key(n_trim, age_years as i32, ibu_trim);
+                    let op_date = operational_date_wib(created_at);
+                    let _ = sqlx::query(
+                        "INSERT INTO riwayat_partisipasi (event_date, kind, nik_hash, child_key_hash, resident_id, nama_display, created_at) \
+                         VALUES ($1, 'anak', NULL, $2, $3, $4, $5) \
+                         ON CONFLICT DO NOTHING",
+                    )
+                    .bind(op_date)
+                    .bind(&child_key)
+                    .bind(id)
+                    .bind(n_trim)
+                    .bind(created_at)
+                    .execute(&db)
+                    .await;
+                }
+            }
+        }
+    }
 
     let redis = redis::Client::open(redis_url)?;
 

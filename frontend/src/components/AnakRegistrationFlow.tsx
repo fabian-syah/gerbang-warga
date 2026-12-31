@@ -99,6 +99,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
     setBannedReason(null);
 
     const namaClean = nama.trim();
+    const namaIbuClean = guardianName.trim();
     const parsedUsia = Number.parseInt(usia.trim(), 10);
 
     if (!namaClean) {
@@ -107,6 +108,10 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
     }
     if (!Number.isInteger(parsedUsia) || parsedUsia < ANAK_MIN_AGE || parsedUsia > ANAK_MAX_AGE) {
       setErrorMsg("Pendaftaran anak hanya berlaku untuk usia 3 sampai 16 tahun.");
+      return;
+    }
+    if (namaIbuClean.length < 2) {
+      setErrorMsg("Nama ibu wajib diisi (minimal 2 karakter).");
       return;
     }
     if (!consentGuardian) {
@@ -128,8 +133,9 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
         {
           nama: namaClean,
           usia: parsedUsia,
+          nama_ibu: namaIbuClean,
           consent_guardian: true,
-          guardian_name: guardianName.trim() || undefined,
+          guardian_name: namaIbuClean,
           face_base64: facePhoto,
           kia_base64: kiaPhoto ?? undefined,
           reg_latitude: geo.location?.latitude,
@@ -414,14 +420,16 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
 
             <div className="sm:col-span-2">
               <label htmlFor="anak-wali" className="block text-sm font-semibold text-slate-800 sm:text-base">
-                Nama Orang Tua / Wali (opsional)
+                Nama Ibu <span className="text-rose-500">*</span>
               </label>
               <input
                 id="anak-wali"
                 type="text"
+                required
+                minLength={2}
                 value={guardianName}
                 onChange={(e) => setGuardianName(e.target.value)}
-                placeholder="Contoh: Ibu Siti"
+                placeholder="Contoh: Siti Aminah"
                 className={inputClass}
               />
             </div>
