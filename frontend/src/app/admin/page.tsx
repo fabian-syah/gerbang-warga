@@ -928,8 +928,8 @@ export default function AdminDashboardPage() {
                           {w.quota_number != null && (
                             <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">
                               {w.kind === "anak"
-                                ? `Anak #${w.quota_number} / ${quota?.anak_limit ?? 500}`
-                                : `Dewasa #${w.quota_number} / ${quota?.dewasa_limit ?? 500}`}
+                                ? `Anak #${w.quota_number} / ${quota?.anak_limit ?? 1000}`
+                                : `Dewasa #${w.quota_number} / ${quota?.dewasa_limit ?? 1000}`}
                             </span>
                           )}
                           {w.qr_expired && (

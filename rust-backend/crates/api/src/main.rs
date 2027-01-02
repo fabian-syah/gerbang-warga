@@ -3419,12 +3419,12 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(500);
+        .unwrap_or(1000);
     let quota_anak: i64 = std::env::var("QUOTA_ANAK")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(500);
+        .unwrap_or(1000);
     let quota_since: Option<DateTime<Utc>> = std::env::var("QUOTA_SINCE")
         .ok()
         .map(|s| s.trim().to_string())

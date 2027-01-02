@@ -1207,7 +1207,7 @@ export function KtpRegistrationFlow({
                 <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Nomor Kuota</p>
                 <p className="font-mono text-sm font-bold text-emerald-700">
                   Terdaftar pada Kuota Dewasa #{ticket.quota_number} /{" "}
-                  {ticket.quota_limit ?? quota?.dewasa_limit ?? 500}
+                  {ticket.quota_limit ?? quota?.dewasa_limit ?? 1000}
                 </p>
               </>
             )}

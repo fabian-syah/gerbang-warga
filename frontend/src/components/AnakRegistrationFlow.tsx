@@ -338,7 +338,7 @@ export function AnakRegistrationFlow({ mode = "warga" }: AnakRegistrationFlowPro
                 <p className="pt-2 text-xs font-semibold uppercase text-slate-500">Nomor Kuota</p>
                 <p className="font-mono text-sm font-bold text-emerald-700">
                   Terdaftar pada Kuota Anak #{ticket.quota_number} /{" "}
-                  {ticket.quota_limit ?? quota?.anak_limit ?? 500}
+                  {ticket.quota_limit ?? quota?.anak_limit ?? 1000}
                 </p>
               </>
             )}
